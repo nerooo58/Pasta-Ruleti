@@ -12,12 +12,13 @@ import {
 import { db, ensureAnonymousAuth, isFirebaseConfigured } from './config';
 
 export type PlayerColor = 'red' | 'blue' | 'yellow' | 'green';
-export type RoomStatus = 'waiting' | 'starting';
+export type RoomStatus = 'waiting' | 'starting' | 'playing';
 
 export interface StoredPlayer {
   name: string;
   color: PlayerColor;
   isHost: boolean;
+  isBot?: boolean;
   joinedAt: number;
 }
 
@@ -34,6 +35,7 @@ export interface RoomData {
 }
 
 const ALL_COLORS: PlayerColor[] = ['blue', 'red', 'yellow', 'green'];
+const BOT_NAMES: string[] = ['Şef Pamuk', 'Şef Tarçın', 'Şef Çilek', 'Şef Vanilya'];
 
 function requireDb() {
   if (!isFirebaseConfigured || !db) {
@@ -228,6 +230,35 @@ export async function kickPlayer(code: string, targetUid: string): Promise<void>
   await remove(ref(database, `rooms/${code}/players/${targetUid}`));
 }
 
+export async function addBotToRoom(code: string, existingPlayers: RoomPlayer[]): Promise<void> {
+  const database = requireDb();
+  if (existingPlayers.length >= 4) {
+    throw new Error('Oda dolu (maks. 4 kişi)');
+  }
+
+  const playersMap: Record<string, StoredPlayer> = {};
+  const usedNames = new Set<string>();
+  existingPlayers.forEach((p) => {
+    playersMap[p.uid] = p;
+    usedNames.add(p.name);
+  });
+
+  const botName =
+    BOT_NAMES.find((name) => !usedNames.has(name)) ?? `Bot Şef ${existingPlayers.length + 1}`;
+  const color = pickAvailableColor(playersMap);
+  const botUid = `bot_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+  const botPlayer: StoredPlayer = {
+    name: botName,
+    color,
+    isHost: false,
+    isBot: true,
+    joinedAt: Date.now(),
+  };
+
+  await set(ref(database, `rooms/${code}/players/${botUid}`), botPlayer);
+}
+
 export async function startGame(code: string): Promise<void> {
   const database = requireDb();
   await update(ref(database, `rooms/${code}`), { status: 'starting' });
@@ -243,6 +274,7 @@ export async function claimHostIfMissing(
   if (players[room.hostUid]) return;
 
   const sortedUids = Object.entries(players)
+    .filter(([, p]) => !p.isBot)
     .sort((a, b) => {
       const diff = (a[1].joinedAt ?? 0) - (b[1].joinedAt ?? 0);
       return diff !== 0 ? diff : a[0].localeCompare(b[0]);
@@ -275,13 +307,15 @@ export async function leaveRoom(code: string, uid: string): Promise<void> {
       return diff !== 0 ? diff : a[0].localeCompare(b[0]);
     });
 
-  if (remaining.length === 0) {
+  const remainingHumans = remaining.filter(([, p]) => !p.isBot);
+
+  if (remainingHumans.length === 0) {
     await remove(roomRef);
     return;
   }
 
   if (room.hostUid === uid) {
-    const nextHostUid = remaining[0][0];
+    const nextHostUid = remainingHumans[0][0];
     await update(roomRef, {
       hostUid: nextHostUid,
       [`players/${uid}`]: null,

@@ -1,19 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Crown, Volume2, VolumeX, X } from 'lucide-react';
+import { Bot, Check, Copy, Crown, Plus, Volume2, VolumeX, X } from 'lucide-react';
 import { soundFX } from '../audio/soundEffects';
 import {
+  addBotToRoom,
   claimHostIfMissing,
   clearDisconnectCleanup,
   configureDisconnectCleanup,
   kickPlayer,
   leaveRoom,
   sortRoomPlayers,
-  startGame,
   subscribeToRoom,
   updatePlayerColor,
   type PlayerColor,
   type RoomData,
 } from '../firebase/roomService';
+import { startMatch, subscribeToServerTimeOffset } from '../game/gameService';
 import { BakeryBackground } from './BakeryBackground';
 import { ChefAvatar } from './ChefAvatar';
 
@@ -21,7 +22,9 @@ interface LobbyScreenProps {
   roomCode: string;
   currentUid: string;
   soundEnabled: boolean;
+  externalNotice?: string | null;
   onToggleSound: () => void;
+  onEnterGame: () => void;
   onExitToMenu: (notice?: string) => void;
 }
 
@@ -36,17 +39,35 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   roomCode,
   currentUid,
   soundEnabled,
+  externalNotice,
   onToggleSound,
+  onEnterGame,
   onExitToMenu,
 }) => {
   const [room, setRoom] = useState<RoomData | null>(null);
   const [copied, setCopied] = useState(false);
   const [isLeaving, setIsLeaving] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
-  const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [isAddingBot, setIsAddingBot] = useState(false);
+  const [actionMessage, setActionMessage] = useState<string | null>(externalNotice ?? null);
 
   const intentionalExitRef = useRef(false);
   const hasJoinedSnapshotRef = useRef(false);
+  const isStartingRef = useRef(false);
+  const serverOffsetRef = useRef(0);
+
+  useEffect(() => {
+    if (externalNotice) {
+      setActionMessage(externalNotice);
+    }
+  }, [externalNotice]);
+
+  useEffect(() => {
+    const unsub = subscribeToServerTimeOffset((offset) => {
+      serverOffsetRef.current = offset;
+    });
+    return () => unsub();
+  }, []);
 
   // Subscribe to Realtime Database room changes
   useEffect(() => {
@@ -76,6 +97,15 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           if (!playersMap[nextRoom.hostUid]) {
             void claimHostIfMissing(roomCode, currentUid, nextRoom);
           }
+
+          // Do NOT switch to GameScreen on the host's optimistic local snapshot;
+          // wait until startMatch() resolves on Firebase server so errors aren't swallowed!
+          if (
+            !isStartingRef.current &&
+            (nextRoom.status === 'starting' || nextRoom.status === 'playing')
+          ) {
+            onEnterGame();
+          }
           return;
         }
 
@@ -96,7 +126,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
     return () => {
       unsubscribe();
     };
-  }, [roomCode, currentUid, onExitToMenu]);
+  }, [roomCode, currentUid, onEnterGame, onExitToMenu]);
 
   const players = useMemo(() => {
     if (!room) return [];
@@ -104,7 +134,8 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   }, [room]);
 
   const playerCount = players.length;
-  const isOnlyPlayer = playerCount <= 1;
+  const humanCount = players.filter((p) => !p.isBot).length;
+  const isOnlyPlayer = humanCount <= 1;
 
   // Keep onDisconnect handler synced: solo -> delete room, >=2 -> remove own seat
   useEffect(() => {
@@ -149,6 +180,22 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
     }
   };
 
+  const handleAddBot = async () => {
+    if (!isCurrentUserHost || room?.status !== 'waiting' || isAddingBot || playerCount >= 4) {
+      return;
+    }
+    setIsAddingBot(true);
+    soundFX.playClick();
+    try {
+      await addBotToRoom(roomCode, players);
+    } catch (err) {
+      setActionMessage(err instanceof Error ? err.message : 'Bot eklenemedi.');
+      window.setTimeout(() => setActionMessage(null), 1800);
+    } finally {
+      setIsAddingBot(false);
+    }
+  };
+
   const handleLeaveRoom = async () => {
     if (isLeaving) return;
     setIsLeaving(true);
@@ -164,13 +211,25 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   const handleStartGame = async () => {
     if (!canStartGame || isStarting) return;
     setIsStarting(true);
+    isStartingRef.current = true;
+    setActionMessage(null);
     soundFX.playSuccess();
     try {
-      await startGame(roomCode);
-    } catch {
-      setActionMessage('Oyun başlatılamadı.');
-      window.setTimeout(() => setActionMessage(null), 1800);
+      await startMatch(roomCode, players, Date.now() + serverOffsetRef.current);
+      onEnterGame();
+    } catch (err) {
+      isStartingRef.current = false;
       setIsStarting(false);
+      const raw = err instanceof Error ? err.message : String(err);
+      const errCode = (err as { code?: string })?.code ?? '';
+      const isPermDenied = /permission/i.test(raw) || /permission/i.test(errCode);
+      soundFX.playWarning();
+      setActionMessage(
+        isPermDenied
+          ? 'Firebase kuralları güncel değil! Realtime Database → Kurallar kısmına database.rules.json içeriğini yapıştırıp Yayınla.'
+          : 'Oyun başlatılamadı. İnternet bağlantını kontrol edip tekrar dene.',
+      );
+      window.setTimeout(() => setActionMessage(null), 7000);
     }
   };
 
@@ -277,6 +336,17 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                     <br />
                     bekleniyor...
                   </p>
+                  {isCurrentUserHost && room?.status === 'waiting' && (
+                    <button
+                      type="button"
+                      disabled={isAddingBot}
+                      onClick={handleAddBot}
+                      className="font-display mt-2.5 flex cursor-pointer items-center gap-1 rounded-xl border-b-[3px] border-[#9F4B05] bg-gradient-to-b from-[#FAB243] via-[#EC8B1E] to-[#CA670C] px-2.5 py-1 text-[clamp(10px,1.7dvh,13px)] font-bold whitespace-nowrap text-white shadow-[0_3px_8px_rgba(120,60,12,0.28)] transition-transform duration-150 hover:brightness-105 active:translate-y-[1px] active:border-b-[1px] disabled:opacity-60 sm:px-3 sm:py-1.5"
+                    >
+                      <Plus className="h-3.5 w-3.5" strokeWidth={3} />
+                      Bot Ekle
+                    </button>
+                  )}
                 </div>
               );
             }
@@ -316,8 +386,14 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                 )}
 
                 {/* Chef Portrait Frame */}
-                <div className="aspect-square w-full max-h-[60%] overflow-hidden rounded-xl border-2 border-[#E3C89E] shadow-inner">
+                <div className="relative aspect-square max-h-[60%] w-full overflow-hidden rounded-xl border-2 border-[#E3C89E] shadow-inner">
                   <ChefAvatar color={player.color} />
+                  {player.isBot && (
+                    <span className="font-display absolute right-1.5 bottom-1.5 flex items-center gap-0.5 rounded-md border border-[#FFF4D6] bg-[#6B3D1E]/90 px-1.5 py-0.5 text-[9px] leading-none font-bold tracking-wide text-[#FFE49A] shadow-sm sm:text-[10px]">
+                      <Bot className="h-2.5 w-2.5 sm:h-3 sm:w-3" strokeWidth={2.5} />
+                      BOT
+                    </span>
+                  )}
                 </div>
 
                 {/* Nickname */}
@@ -357,7 +433,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
               aria-live="polite"
               className="font-display rounded-xl border-2 border-[#9CD694] bg-[#F1FCEB] px-4 py-1.5 text-center text-xs font-bold text-[#256D1A] shadow-md sm:text-sm"
             >
-              3D Oyun Masası bir sonraki aşamada bağlanacak!
+              Oyun başlıyor...
             </div>
           )}
 
@@ -365,7 +441,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
             <div
               role="status"
               aria-live="polite"
-              className="rounded-lg border border-[#E7959B] bg-[#FFF0F1] px-3 py-0.5 text-xs font-bold text-[#A82735] shadow-sm"
+              className="max-w-[92vw] rounded-lg border border-[#E7959B] bg-[#FFF0F1] px-3 py-1 text-center text-[11px] leading-snug font-bold text-[#A82735] shadow-sm sm:text-xs"
             >
               {actionMessage}
             </div>
@@ -412,7 +488,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           {/* Minimum 2 players note when host is solo */}
           {isCurrentUserHost && playerCount < 2 && room?.status === 'waiting' && (
             <p className="font-body text-[11px] font-bold text-[#7A4B28] sm:text-xs">
-              En az 2 oyuncu gerekiyor
+              En az 2 oyuncu gerekiyor (boş yere bot ekleyebilirsin)
             </p>
           )}
         </div>
