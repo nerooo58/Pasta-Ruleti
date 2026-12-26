@@ -1,0 +1,6 @@
+{
+  "name": "Pasta Ruleti",
+  "description": "Pasta Ruleti — Açılış Animasyonu ve 2D Ana Menü",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
