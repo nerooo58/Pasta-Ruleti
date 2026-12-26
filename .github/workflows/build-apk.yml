@@ -102,16 +102,17 @@ jobs:
             const p = "android/app/build.gradle";
             let g = fs.readFileSync(p, "utf8");
             if (!g.includes("signingConfigs {")) {
-              const signingBlock = `
-    signingConfigs {
-        release {
-            storeFile file("release.keystore")
-            storePassword System.getenv("STORE_PASS")
-            keyAlias System.getenv("ALIAS")
-            keyPassword System.getenv("KEY_PASS")
-        }
-    }
-`;
+              const signingBlock = [
+                "    signingConfigs {",
+                "        release {",
+                "            storeFile file(\"release.keystore\")",
+                "            storePassword System.getenv(\"STORE_PASS\")",
+                "            keyAlias System.getenv(\"ALIAS\")",
+                "            keyPassword System.getenv(\"KEY_PASS\")",
+                "        }",
+                "    }",
+                ""
+              ].join("\n");
               g = g.replace("buildTypes {", signingBlock + "\n    buildTypes {");
               g = g.replace(
                 /buildTypes\s*\{\s*release\s*\{/,

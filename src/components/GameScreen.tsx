@@ -276,11 +276,32 @@ export const GameScreen: React.FC<GameScreenProps> = ({
         phaseTriggerRef.current = key;
         void beginActiveRound(roomCode, serverNow);
       }
-    } else if (game.phase === 'playing' && serverNow >= game.roundEndsAt) {
-      const key = `timeout_${game.round}`;
-      if (phaseTriggerRef.current !== key) {
-        phaseTriggerRef.current = key;
-        void hostResolveRoundTimeout(roomCode, players, serverNow);
+    } else if (game.phase === 'playing') {
+      const allCakes = Object.values(game.cakes ?? {});
+      const noneLeft =
+        allCakes.length > 0 && allCakes.every((c) => c.exploded || c.bitesLeft <= 0);
+      if (serverNow >= game.roundEndsAt) {
+        const key = `timeout_${game.round}`;
+        if (phaseTriggerRef.current !== key) {
+          phaseTriggerRef.current = key;
+          void hostResolveRoundTimeout(roomCode, players, serverNow);
+        }
+      } else if (noneLeft) {
+        const key = `all_eaten_${game.round}`;
+        if (phaseTriggerRef.current !== key) {
+          phaseTriggerRef.current = key;
+          const timerId = window.setTimeout(() => {
+            botTimersRef.current.delete(timerId);
+            const g = latestGameRef.current;
+            if (!g || g.phase !== 'playing' || g.round !== game.round) return;
+            void hostResolveRoundTimeout(
+              roomCode,
+              latestPlayersRef.current,
+              Date.now() + latestServerOffsetRef.current,
+            );
+          }, 950);
+          botTimersRef.current.add(timerId);
+        }
       }
     } else if (game.phase === 'round_summary' && serverNow >= game.summaryEndsAt) {
       const key = `next_${game.round}`;
@@ -808,7 +829,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
   const canTrade = !controlsLocked && players.length >= 2;
   const canSniff = !controlsLocked && Boolean(selectedCakeId) && myScore >= SNIFF_COST;
 
-  const handleBite = async () => {
+  const handleBite = useCallback(async () => {
     if (!canBite || !selectedCakeId) return;
     setIsActing(true);
     try {
@@ -823,9 +844,9 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     } finally {
       setIsActing(false);
     }
-  };
+  }, [canBite, selectedCakeId, roomCode, isHost, currentUid, getServerNow, showToast]);
 
-  const handleSniff = async () => {
+  const handleSniff = useCallback(async () => {
     if (!canSniff || !selectedCakeId) return;
     setIsActing(true);
     try {
@@ -840,13 +861,94 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     } finally {
       setIsActing(false);
     }
-  };
+  }, [canSniff, selectedCakeId, roomCode, isHost, currentUid, getServerNow, showToast]);
 
-  const handleOpenTradePicker = () => {
+  const handleOpenTradePicker = useCallback(() => {
     if (!canTrade) return;
     soundFX.playClick();
-    setPickerOpen(true);
-  };
+    setPickerOpen((prev) => !prev);
+  }, [canTrade]);
+
+  // Keyboard shortcuts for desktop players (ignores text inputs)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.code === 'Escape') {
+        if (pickerOpen) {
+          setPickerOpen(false);
+        } else if (activeSession && partnerUid) {
+          soundFX.playClick();
+          void closeNegotiation(roomCode, activeSession.id, currentUid, partnerUid);
+        }
+        return;
+      }
+
+      if (e.code === 'KeyM') {
+        onToggleSound();
+        return;
+      }
+
+      if (e.repeat) return;
+
+      if (e.code === 'KeyE' || e.code === 'Space' || e.code === 'Enter') {
+        if (canBite && !pickerOpen) {
+          e.preventDefault();
+          void handleBite();
+        }
+        return;
+      }
+
+      if (e.code === 'KeyT') {
+        if (pickerOpen || canTrade) {
+          e.preventDefault();
+          if (pickerOpen) setPickerOpen(false);
+          else handleOpenTradePicker();
+        }
+        return;
+      }
+
+      if (e.code === 'KeyK' || e.code === 'KeyF') {
+        if (canSniff && !pickerOpen) {
+          e.preventDefault();
+          void handleSniff();
+        }
+        return;
+      }
+
+      if (['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code) && !activeSession) {
+        const idx = Number(e.code.slice(5)) - 1;
+        const targetCake = myAliveCakes[idx];
+        if (targetCake) {
+          soundFX.playClick();
+          setSelectedCakeId(targetCake.id);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    pickerOpen,
+    activeSession,
+    partnerUid,
+    roomCode,
+    currentUid,
+    onToggleSound,
+    canBite,
+    canTrade,
+    canSniff,
+    handleBite,
+    handleSniff,
+    handleOpenTradePicker,
+    myAliveCakes,
+  ]);
 
   const handleSelectPartner = async (targetUid: string) => {
     setPickerOpen(false);
@@ -1149,7 +1251,12 @@ export const GameScreen: React.FC<GameScreenProps> = ({
               }`}
             >
               <span className="pointer-events-none absolute inset-x-2 top-1 h-[36%] rounded-full bg-white/25" />
-              <span className="relative drop-shadow-[0_1px_1px_rgba(12,56,6,0.45)]">Isırık Al</span>
+              <span className="relative drop-shadow-[0_1px_1px_rgba(12,56,6,0.45)]">
+                Isırık Al
+                <kbd className="ml-1.5 hidden rounded bg-black/20 px-1.5 py-0.5 font-sans text-[10px] font-bold md:inline">
+                  E
+                </kbd>
+              </span>
             </button>
           </div>
 
@@ -1166,7 +1273,12 @@ export const GameScreen: React.FC<GameScreenProps> = ({
               }`}
             >
               <span className="pointer-events-none absolute inset-x-2 top-1 h-[36%] rounded-full bg-white/25" />
-              <span className="relative drop-shadow-[0_1px_1px_rgba(92,38,4,0.4)]">Takasla</span>
+              <span className="relative drop-shadow-[0_1px_1px_rgba(92,38,4,0.4)]">
+                Takasla
+                <kbd className="ml-1.5 hidden rounded bg-black/20 px-1.5 py-0.5 font-sans text-[10px] font-bold md:inline">
+                  T
+                </kbd>
+              </span>
             </button>
           </div>
 
@@ -1186,10 +1298,20 @@ export const GameScreen: React.FC<GameScreenProps> = ({
               }`}
             >
               <span className="pointer-events-none absolute inset-x-2 top-1 h-[36%] rounded-full bg-white/25" />
-              <span className="relative drop-shadow-[0_1px_1px_rgba(92,14,42,0.45)]">Kokla</span>
+              <span className="relative drop-shadow-[0_1px_1px_rgba(92,14,42,0.45)]">
+                Kokla
+                <kbd className="ml-1.5 hidden rounded bg-black/20 px-1.5 py-0.5 font-sans text-[10px] font-bold md:inline">
+                  K
+                </kbd>
+              </span>
             </button>
           </div>
         </div>
+
+        {/* Subtle desktop-only keyboard/mouse legend */}
+        <p className="font-body hidden text-[11px] font-bold text-[#FFF8EC] drop-shadow-[0_1px_2px_rgba(38,16,4,0.85)] md:block">
+          Fare: sürükle/tıkla · Tekerlek: yakınlaştır · WASD/Oklar: bak · E/Space: Isır · T: Takas · K: Kokla · M: Ses
+        </p>
       </div>
 
       {/* === PLAYER PICKER MODAL === */}

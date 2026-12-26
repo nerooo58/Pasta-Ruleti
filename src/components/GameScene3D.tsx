@@ -312,12 +312,47 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       }
     };
 
-    // Camera look state (smoothly damped yaw & pitch)
+    // Camera look & zoom state (smoothly damped yaw, pitch, fov)
     let targetYaw = 0;
     let targetPitch = -0.3;
     let currentYaw = 0;
     let currentPitch = -0.3;
+    let targetFov = 58;
+    let currentFov = 58;
     let shakeIntensity = 0;
+
+    const pressedKeys = new Set<string>();
+    const isTypingTarget = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (isTypingTarget(e.target)) return;
+      const code = e.code;
+      if (
+        code === 'ArrowLeft' ||
+        code === 'ArrowRight' ||
+        code === 'ArrowUp' ||
+        code === 'ArrowDown' ||
+        code === 'KeyW' ||
+        code === 'KeyA' ||
+        code === 'KeyS' ||
+        code === 'KeyD'
+      ) {
+        pressedKeys.add(code);
+      }
+    };
+    const handleKeyUp = (e: KeyboardEvent) => {
+      pressedKeys.delete(e.code);
+    };
+    const handleBlur = () => {
+      pressedKeys.clear();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleBlur);
 
     let isDragging = false;
     let dragStartX = 0;
@@ -327,6 +362,11 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     let totalDragDist = 0;
 
     const raycaster = new THREE.Raycaster();
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      targetFov = THREE.MathUtils.clamp(targetFov + e.deltaY * 0.03, 40, 68);
+    };
 
     const handlePointerDown = (e: PointerEvent) => {
       isDragging = true;
@@ -339,16 +379,34 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     };
 
     const handlePointerMove = (e: PointerEvent) => {
-      if (!isDragging) return;
-      const dx = e.clientX - lastX;
-      const dy = e.clientY - lastY;
-      lastX = e.clientX;
-      lastY = e.clientY;
-      totalDragDist += Math.hypot(dx, dy);
+      if (isDragging) {
+        const dx = e.clientX - lastX;
+        const dy = e.clientY - lastY;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        totalDragDist += Math.hypot(dx, dy);
 
-      const sens = 0.0052;
-      targetYaw = THREE.MathUtils.clamp(targetYaw - dx * sens, -1.35, 1.35);
-      targetPitch = THREE.MathUtils.clamp(targetPitch - dy * sens, -0.58, 0.48);
+        const sens = 0.0052;
+        targetYaw = THREE.MathUtils.clamp(targetYaw - dx * sens, -1.35, 1.35);
+        targetPitch = THREE.MathUtils.clamp(targetPitch - dy * sens, -0.58, 0.48);
+        return;
+      }
+
+      // Mouse hover cursor feedback over selectable own cakes
+      const rect = renderer.domElement.getBoundingClientRect();
+      _vec2.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      _vec2.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(_vec2, camera);
+      const proxies: THREE.Object3D[] = [];
+      const { cakes: liveCakes, currentUid: selfUid } = propsRef.current;
+      cakeEntries.forEach((bundle, id) => {
+        const item = liveCakes[id];
+        if (item && item.ownerUid === selfUid && !item.exploded && item.bitesLeft > 0) {
+          proxies.push(bundle.hitProxy);
+        }
+      });
+      const hits = proxies.length > 0 ? raycaster.intersectObjects(proxies, false) : [];
+      renderer.domElement.style.cursor = hits.length > 0 ? 'pointer' : 'grab';
     };
 
     const handlePointerUp = (e: PointerEvent) => {
@@ -392,6 +450,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     canvasEl.addEventListener('pointermove', handlePointerMove);
     canvasEl.addEventListener('pointerup', handlePointerUp);
     canvasEl.addEventListener('pointercancel', handlePointerUp);
+    canvasEl.addEventListener('wheel', handleWheel, { passive: false });
 
     const handleResize = () => {
       if (!container) return;
@@ -699,8 +758,28 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         }
       }
 
+      // Keyboard camera look (Arrow keys / WASD)
+      const lookSpeed = 1.65 * dt;
+      if (pressedKeys.has('ArrowLeft') || pressedKeys.has('KeyA')) {
+        targetYaw = THREE.MathUtils.clamp(targetYaw + lookSpeed, -1.35, 1.35);
+      }
+      if (pressedKeys.has('ArrowRight') || pressedKeys.has('KeyD')) {
+        targetYaw = THREE.MathUtils.clamp(targetYaw - lookSpeed, -1.35, 1.35);
+      }
+      if (pressedKeys.has('ArrowUp') || pressedKeys.has('KeyW')) {
+        targetPitch = THREE.MathUtils.clamp(targetPitch + lookSpeed * 0.72, -0.58, 0.48);
+      }
+      if (pressedKeys.has('ArrowDown') || pressedKeys.has('KeyS')) {
+        targetPitch = THREE.MathUtils.clamp(targetPitch - lookSpeed * 0.72, -0.58, 0.48);
+      }
+
       currentYaw = THREE.MathUtils.damp(currentYaw, targetYaw, 10, dt);
       currentPitch = THREE.MathUtils.damp(currentPitch, targetPitch, 10, dt);
+      currentFov = THREE.MathUtils.damp(currentFov, targetFov, 10, dt);
+      if (Math.abs(camera.fov - currentFov) > 0.02) {
+        camera.fov = currentFov;
+        camera.updateProjectionMatrix();
+      }
 
       _targetEuler.set(currentPitch, currentYaw, 0, 'YXZ');
       camera.quaternion.setFromEuler(_targetEuler);
@@ -736,10 +815,14 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       cancelAnimationFrame(frameId);
       window.clearTimeout(frameId);
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleBlur);
       canvasEl.removeEventListener('pointerdown', handlePointerDown);
       canvasEl.removeEventListener('pointermove', handlePointerMove);
       canvasEl.removeEventListener('pointerup', handlePointerUp);
       canvasEl.removeEventListener('pointercancel', handlePointerUp);
+      canvasEl.removeEventListener('wheel', handleWheel);
 
       chefEntries.forEach((entry) => disposeObjectSubtree(entry.rig.group));
       cakeEntries.forEach((bundle) => (bundle.hitProxy.material as THREE.Material).dispose());

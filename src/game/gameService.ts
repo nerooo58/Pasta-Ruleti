@@ -57,7 +57,6 @@ function buildRoundCakesAndSecrets(
   const roundStats: Record<string, RoundStatEntry> = {};
 
   const ids: string[] = [];
-  let hasAtLeastOneBomb = false;
 
   players.forEach((player, idx) => {
     const cakeId = `c_r${round}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
@@ -76,21 +75,28 @@ function buildRoundCakesAndSecrets(
       bombsHit: 0,
       roundDelta: 0,
     };
+  });
 
-    const isBombCake = Math.random() < 0.62;
-    if (isBombCake) {
-      hasAtLeastOneBomb = true;
+  // Fisher-Yates shuffle so bomb cakes are distributed completely randomly.
+  // For 4 players: EXACTLY 2 bomb cakes and 2 clean cakes.
+  // For 3 players: 2 bomb, 1 clean. For 2 players: 1 bomb, 1 clean.
+  const shuffled = [...ids];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = shuffled[i];
+    shuffled[i] = shuffled[j];
+    shuffled[j] = tmp;
+  }
+
+  const bombCount = shuffled.length === 0 ? 0 : Math.min(shuffled.length, Math.ceil(shuffled.length / 2));
+  shuffled.forEach((cakeId, idx) => {
+    if (idx < bombCount) {
+      // Strictly ONE random bite (1, 2, or 3) contains the bomb — never all bites.
       secrets[cakeId] = { bombBite: 1 + Math.floor(Math.random() * CAKE_MAX_BITES) };
     } else {
       secrets[cakeId] = { bombBite: 0 };
     }
   });
-
-  // Always guarantee at least 1 bomb cake per round
-  if (!hasAtLeastOneBomb && ids.length > 0) {
-    const pickedId = ids[Math.floor(Math.random() * ids.length)];
-    secrets[pickedId] = { bombBite: 1 + Math.floor(Math.random() * CAKE_MAX_BITES) };
-  }
 
   return { cakes, secrets, roundStats };
 }
