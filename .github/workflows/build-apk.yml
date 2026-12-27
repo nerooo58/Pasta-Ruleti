@@ -38,7 +38,7 @@ jobs:
           packages: 'platform-tools'
 
       - name: Install dependencies
-        run: npm install
+        run: npm install --no-audit --no-fund
 
       - name: Build web app (Vite)
         run: npm run build
@@ -50,12 +50,23 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Enforce landscape orientation in AndroidManifest.xml
+      - name: Ensure Android SDK licenses & platform
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-37" > /dev/null 2>&1 || true
+
+      - name: Harden AndroidManifest.xml (landscape + hardware acceleration)
         run: |
           node -e '
             const fs = require("fs");
             const p = "android/app/src/main/AndroidManifest.xml";
             let xml = fs.readFileSync(p, "utf8");
+            if (!xml.includes("android:hardwareAccelerated")) {
+              xml = xml.replace(
+                "<application",
+                "<application\n        android:hardwareAccelerated=\"true\""
+              );
+            }
             if (!xml.includes("android:screenOrientation")) {
               xml = xml.replace(
                 "android:launchMode=\"singleTask\"",
@@ -69,6 +80,112 @@ jobs:
               }
             }
             fs.writeFileSync(p, xml);
+          '
+
+      - name: Enable immersive fullscreen (hide status & navigation bars)
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+
+            function findFile(dir, target) {
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) {
+                  const hit = findFile(full, target);
+                  if (hit) return hit;
+                } else if (entry.name === target) {
+                  return full;
+                }
+              }
+              return null;
+            }
+
+            const mainAct = findFile("android/app/src/main/java", "MainActivity.java");
+            if (!mainAct) throw new Error("MainActivity.java not found!");
+            const orig = fs.readFileSync(mainAct, "utf8");
+            const pkgMatch = orig.match(/package\s+[\w.]+;/);
+            if (!pkgMatch) throw new Error("Package declaration not found in MainActivity.java!");
+
+            const java = [
+              pkgMatch[0],
+              "",
+              "import android.os.Build;",
+              "import android.os.Bundle;",
+              "import android.view.View;",
+              "import android.view.WindowManager;",
+              "import androidx.core.view.WindowCompat;",
+              "import androidx.core.view.WindowInsetsCompat;",
+              "import androidx.core.view.WindowInsetsControllerCompat;",
+              "import com.getcapacitor.BridgeActivity;",
+              "",
+              "public class MainActivity extends BridgeActivity {",
+              "    @Override",
+              "    protected void onCreate(Bundle savedInstanceState) {",
+              "        super.onCreate(savedInstanceState);",
+              "        hideSystemBars();",
+              "    }",
+              "",
+              "    @Override",
+              "    public void onResume() {",
+              "        super.onResume();",
+              "        hideSystemBars();",
+              "    }",
+              "",
+              "    @Override",
+              "    public void onWindowFocusChanged(boolean hasFocus) {",
+              "        super.onWindowFocusChanged(hasFocus);",
+              "        if (hasFocus) {",
+              "            hideSystemBars();",
+              "        }",
+              "    }",
+              "",
+              "    @SuppressWarnings(\"deprecation\")",
+              "    private void hideSystemBars() {",
+              "        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);",
+              "        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);",
+              "        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {",
+              "            WindowManager.LayoutParams lp = getWindow().getAttributes();",
+              "            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;",
+              "            getWindow().setAttributes(lp);",
+              "        }",
+              "        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());",
+              "        if (controller != null) {",
+              "            controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);",
+              "            controller.hide(WindowInsetsCompat.Type.systemBars());",
+              "        }",
+              "        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {",
+              "            getWindow().getDecorView().setSystemUiVisibility(",
+              "                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY",
+              "                    | View.SYSTEM_UI_FLAG_FULLSCREEN",
+              "                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION",
+              "                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE",
+              "                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN",
+              "                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION",
+              "            );",
+              "        }",
+              "    }",
+              "}",
+              ""
+            ].join("\n");
+            fs.writeFileSync(mainAct, java);
+
+            const stylesPath = "android/app/src/main/res/values/styles.xml";
+            if (fs.existsSync(stylesPath)) {
+              let styles = fs.readFileSync(stylesPath, "utf8");
+              if (!styles.includes("android:windowFullscreen")) {
+                styles = styles.replace(
+                  /(<style name="AppTheme\.NoActionBar"[^>]*>)/,
+                  "$1\n        <item name=\"android:windowFullscreen\">true</item>\n        <item name=\"android:windowContentOverlay\">@null</item>"
+                );
+                styles = styles.replace(
+                  /(<style name="AppTheme\.NoActionBarLaunch"[^>]*>)/,
+                  "$1\n        <item name=\"android:windowFullscreen\">true</item>\n        <item name=\"android:windowContentOverlay\">@null</item>"
+                );
+                fs.writeFileSync(stylesPath, styles);
+              }
+            }
+            console.log("Configured sticky immersive fullscreen in " + mainAct);
           '
 
       - name: Prepare signing keystore
@@ -98,35 +215,51 @@ jobs:
             echo "KEY_PASS=pastaruleti123" >> "$GITHUB_ENV"
           fi
 
-      - name: Configure release signing in Gradle
+      - name: Configure release signing, version & safe Gradle flags
         run: |
           node -e '
             const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const versionName = pkg.version || "1.1.0";
+            const runNum = Number(process.env.GITHUB_RUN_NUMBER || "2");
+            const versionCode = Number.isFinite(runNum) && runNum >= 2 ? Math.floor(runNum) : 2;
             const p = "android/app/build.gradle";
             let g = fs.readFileSync(p, "utf8");
-            if (!g.includes("signingConfigs {")) {
-              const signingBlock = [
-                "    signingConfigs {",
+
+            // Sync versionCode & versionName with package.json
+            g = g.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
+            g = g.replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
+
+            // Capacitor 9 enables minifyEnabled true with an empty proguard file;
+            // disable shrinking so WebView/Firebase classes cannot be stripped on release
+            g = g.replace(/minifyEnabled\s+true/, "minifyEnabled false");
+
+            // Inject release signing config cleanly even if signingConfigs already exists
+            if (!g.includes("release.keystore")) {
+              const releaseEntry = [
                 "        release {",
                 "            storeFile file(\"release.keystore\")",
                 "            storePassword System.getenv(\"STORE_PASS\")",
                 "            keyAlias System.getenv(\"ALIAS\")",
                 "            keyPassword System.getenv(\"KEY_PASS\")",
                 "        }",
-                "    }",
-                ""
               ].join("\n");
-              g = g.replace(/^(\s*)buildTypes\s*\{/m, signingBlock + "\n$1buildTypes {");
+              if (g.includes("signingConfigs {")) {
+                g = g.replace(/signingConfigs\s*\{/, "signingConfigs {\n" + releaseEntry);
+              } else {
+                const signingBlock = "    signingConfigs {\n" + releaseEntry + "\n    }\n";
+                g = g.replace(/^(\s*)buildTypes\s*\{/m, signingBlock + "\n$1buildTypes {");
+              }
+            }
+            if (!g.includes("signingConfig signingConfigs.release")) {
               g = g.replace(
                 /buildTypes\s*\{\s*release\s*\{/,
                 "buildTypes {\n        release {\n            signingConfig signingConfigs.release"
               );
-              fs.writeFileSync(p, g);
             }
+            fs.writeFileSync(p, g);
+            console.log(`Configured Gradle v${versionName} (code ${versionCode})`);
           '
-
-      - name: Ensure Android SDK licenses accepted
-        run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
 
       - name: Build signed Release APK
         working-directory: android

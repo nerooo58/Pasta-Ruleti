@@ -238,12 +238,69 @@
   animation: modal-pop 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+@keyframes lamp-flicker-a {
+  0%,
+  100% {
+    opacity: 0.92;
+  }
+  28% {
+    opacity: 1;
+  }
+  52% {
+    opacity: 0.86;
+  }
+  74% {
+    opacity: 0.98;
+  }
+}
+
+@keyframes lamp-flicker-b {
+  0%,
+  100% {
+    opacity: 0.88;
+  }
+  35% {
+    opacity: 0.99;
+  }
+  65% {
+    opacity: 0.82;
+  }
+  85% {
+    opacity: 0.95;
+  }
+}
+
+@keyframes oven-glow-pulse {
+  0%,
+  100% {
+    opacity: 0.78;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.animate-lamp-flicker-a {
+  animation: lamp-flicker-a 3.8s ease-in-out infinite;
+}
+
+.animate-lamp-flicker-b {
+  animation: lamp-flicker-b 4.6s ease-in-out infinite;
+}
+
+.animate-oven-glow {
+  animation: oven-glow-pulse 2.9s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-title-float,
   .animate-title-shimmer,
   .animate-cake-breathe,
   .animate-spark-pulse,
-  .animate-smoke-rise {
+  .animate-smoke-rise,
+  .animate-lamp-flicker-a,
+  .animate-lamp-flicker-b,
+  .animate-oven-glow {
     animation: none !important;
   }
 }

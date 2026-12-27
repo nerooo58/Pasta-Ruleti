@@ -5,6 +5,7 @@ import type { RoomPlayer } from '../firebase/roomService';
 import {
   buildBakeryKitchen,
   buildCakeMesh,
+  buildCenterTableLamp,
   buildChefCharacter,
   makeNameplateSprite,
   type CakeMeshBundle,
@@ -31,25 +32,211 @@ interface GameScene3DProps {
   cakes: Record<string, CakeItem>;
   busyMap: Record<string, string | null>;
   selectedCakeId: string | null;
+  round?: number;
   explosionTrigger: ExplosionTrigger | null;
   reactionTrigger?: ReactionTrigger | null;
   onSelectCake: (cakeId: string) => void;
 }
 
-interface PooledParticle {
+interface FireParticle {
+  sprite: THREE.Sprite;
+  mat: THREE.SpriteMaterial;
+  active: boolean;
+  vx: number;
+  vy: number;
+  vz: number;
+  rotSpeed: number;
+  baseScale: number;
+  life: number;
+  maxLife: number;
+}
+
+interface SmokeParticle {
+  sprite: THREE.Sprite;
+  mat: THREE.SpriteMaterial;
+  active: boolean;
+  vx: number;
+  vy: number;
+  vz: number;
+  rotSpeed: number;
+  baseScale: number;
+  growFactor: number;
+  baseOpacity: number;
+  life: number;
+  maxLife: number;
+}
+
+interface ChunkParticle {
   mesh: THREE.Mesh;
+  active: boolean;
+  vx: number;
+  vy: number;
+  vz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  life: number;
+  maxLife: number;
+}
+
+interface EmberParticle {
+  sprite: THREE.Sprite;
+  mat: THREE.SpriteMaterial;
   active: boolean;
   vx: number;
   vy: number;
   vz: number;
   life: number;
   maxLife: number;
-  isSmoke: boolean;
 }
 
-const POOL_SIZE = 28;
 const _vec2 = new THREE.Vector2();
 const _targetEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _tmpWorldPos = new THREE.Vector3();
+const _fireStartCol = new THREE.Color(0xfff4a8);
+const _fireMidCol = new THREE.Color(0xff7a18);
+const _fireEndCol = new THREE.Color(0x8e1808);
+const _smokeWarmCol = new THREE.Color(0x4a3428);
+const _smokeSootCol = new THREE.Color(0x211b19);
+
+function makeCanvasTexture(
+  size: number,
+  draw: (ctx: CanvasRenderingContext2D, s: number) => void,
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) draw(ctx, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createExplosionTextures() {
+  // Multi-layered incandescent fireball puff texture
+  const fireTex = makeCanvasTexture(128, (ctx, s) => {
+    const c = s / 2;
+    const g = ctx.createRadialGradient(c, c, s * 0.04, c, c, c * 0.96);
+    g.addColorStop(0.0, 'rgba(255, 255, 240, 1)');
+    g.addColorStop(0.24, 'rgba(255, 224, 110, 0.96)');
+    g.addColorStop(0.5, 'rgba(255, 118, 22, 0.85)');
+    g.addColorStop(0.76, 'rgba(170, 34, 10, 0.42)');
+    g.addColorStop(1.0, 'rgba(60, 10, 4, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, s, s);
+
+    // Subtle organic flame lobes around center
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + 0.35;
+      const lx = c + Math.cos(a) * s * 0.16;
+      const ly = c + Math.sin(a) * s * 0.16;
+      const lg = ctx.createRadialGradient(lx, ly, 2, lx, ly, s * 0.25);
+      lg.addColorStop(0, 'rgba(255, 232, 130, 0.55)');
+      lg.addColorStop(0.55, 'rgba(255, 96, 20, 0.28)');
+      lg.addColorStop(1, 'rgba(120, 20, 5, 0)');
+      ctx.fillStyle = lg;
+      ctx.beginPath();
+      ctx.arc(lx, ly, s * 0.25, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  });
+
+  // Billowing volumetric soot smoke cloud texture
+  const smokeTex = makeCanvasTexture(128, (ctx, s) => {
+    const c = s / 2;
+    const lobes = [
+      { x: 0, y: 0, r: 0.36, a: 0.9 },
+      { x: -0.17, y: -0.07, r: 0.28, a: 0.72 },
+      { x: 0.18, y: -0.05, r: 0.27, a: 0.7 },
+      { x: -0.1, y: 0.16, r: 0.27, a: 0.68 },
+      { x: 0.14, y: 0.14, r: 0.26, a: 0.65 },
+      { x: 0.0, y: -0.19, r: 0.25, a: 0.64 },
+    ];
+    lobes.forEach((l) => {
+      const gx = c + l.x * s;
+      const gy = c + l.y * s;
+      const gr = l.r * s;
+      const g = ctx.createRadialGradient(gx, gy - gr * 0.15, gr * 0.08, gx, gy, gr);
+      g.addColorStop(0.0, `rgba(210, 198, 190, ${l.a})`);
+      g.addColorStop(0.45, `rgba(110, 96, 90, ${l.a * 0.78})`);
+      g.addColorStop(0.78, `rgba(48, 40, 38, ${l.a * 0.38})`);
+      g.addColorStop(1.0, 'rgba(28, 22, 20, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(gx, gy, gr, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  });
+
+  // Sharp spiky starburst impact flash texture
+  const flashTex = makeCanvasTexture(128, (ctx, s) => {
+    const c = s / 2;
+    ctx.save();
+    ctx.translate(c, c);
+    const spikes = 14;
+    ctx.beginPath();
+    for (let i = 0; i < spikes * 2; i++) {
+      const r = i % 2 === 0 ? c * 0.94 : c * (0.28 + (i % 4 === 1 ? 0.08 : 0));
+      const a = (i / (spikes * 2)) * Math.PI * 2;
+      if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+      else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    ctx.closePath();
+    const g = ctx.createRadialGradient(0, 0, 2, 0, 0, c * 0.95);
+    g.addColorStop(0.0, 'rgba(255, 255, 255, 1)');
+    g.addColorStop(0.32, 'rgba(255, 232, 128, 0.96)');
+    g.addColorStop(0.72, 'rgba(255, 118, 24, 0.55)');
+    g.addColorStop(1.0, 'rgba(255, 64, 8, 0)');
+    ctx.fillStyle = g;
+    ctx.fill();
+    ctx.restore();
+  });
+
+  // Expanding shockwave ring texture
+  const ringTex = makeCanvasTexture(128, (ctx, s) => {
+    const c = s / 2;
+    const g = ctx.createRadialGradient(c, c, c * 0.56, c, c, c * 0.98);
+    g.addColorStop(0.0, 'rgba(255, 210, 120, 0)');
+    g.addColorStop(0.38, 'rgba(255, 224, 150, 0.9)');
+    g.addColorStop(0.62, 'rgba(255, 130, 38, 0.55)');
+    g.addColorStop(1.0, 'rgba(255, 90, 20, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(c, c, c * 0.98, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // Bright ember spark texture
+  const emberTex = makeCanvasTexture(64, (ctx, s) => {
+    const c = s / 2;
+    const g = ctx.createRadialGradient(c, c, 1, c, c, c * 0.9);
+    g.addColorStop(0.0, 'rgba(255, 255, 235, 1)');
+    g.addColorStop(0.3, 'rgba(255, 206, 80, 0.95)');
+    g.addColorStop(0.65, 'rgba(255, 98, 16, 0.45)');
+    g.addColorStop(1.0, 'rgba(255, 48, 0, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, s, s);
+  });
+
+  return {
+    fireTex,
+    smokeTex,
+    flashTex,
+    ringTex,
+    emberTex,
+    dispose: () => {
+      fireTex.dispose();
+      smokeTex.dispose();
+      flashTex.dispose();
+      ringTex.dispose();
+      emberTex.dispose();
+    },
+  };
+}
 
 function getSeatAngle(seatIndex: number, totalPlayers: number): number {
   return (seatIndex / Math.max(1, totalPlayers)) * Math.PI * 2;
@@ -65,7 +252,7 @@ function computeCakeWorldPos(
   const cz = Math.cos(seatAngle) * radius;
   if (totalForOwner <= 1) return { x: cx, z: cz };
 
-  const spacing = 0.36;
+  const spacing = 0.38;
   const offset = (cakeIdx - (totalForOwner - 1) / 2) * spacing;
   const tx = Math.cos(seatAngle);
   const tz = -Math.sin(seatAngle);
@@ -75,31 +262,13 @@ function computeCakeWorldPos(
   };
 }
 
-function disposeObjectSubtree(root: THREE.Object3D): void {
-  root.traverse((obj) => {
-    const asSprite = obj as THREE.Sprite;
-    if (asSprite.isSprite && asSprite.material) {
-      asSprite.material.map?.dispose();
-      asSprite.material.dispose();
-    }
-    const asMesh = obj as THREE.Mesh;
-    if (asMesh.isMesh) {
-      asMesh.geometry?.dispose();
-      if (Array.isArray(asMesh.material)) {
-        asMesh.material.forEach((m) => m.dispose());
-      } else {
-        asMesh.material?.dispose();
-      }
-    }
-  });
-}
-
 export const GameScene3D: React.FC<GameScene3DProps> = ({
   players,
   currentUid,
   cakes,
   busyMap,
   selectedCakeId,
+  round = 1,
   explosionTrigger,
   reactionTrigger = null,
   onSelectCake,
@@ -112,6 +281,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     cakes,
     busyMap,
     selectedCakeId,
+    round,
     onSelectCake,
   });
   propsRef.current = {
@@ -120,6 +290,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     cakes,
     busyMap,
     selectedCakeId,
+    round,
     onSelectCake,
   };
 
@@ -146,7 +317,6 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     const container = mountRef.current;
     if (!container) return;
 
-    // Detect software WebGL & low-RAM tablets strictly for rendering cost (pixelRatio/shadow size)
     const isSoftwareGl = (() => {
       const probe = document.createElement('canvas').getContext('webgl2');
       if (!probe) return true;
@@ -157,11 +327,15 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
     })();
     const deviceMem = (navigator as unknown as { deviceMemory?: number }).deviceMemory ?? 4;
-    const isLowMemory = deviceMem <= 3;
+    const hwCores = navigator.hardwareConcurrency ?? 8;
+    const isLowMemory =
+      deviceMem <= 3 || hwCores <= 4 || /Android\s+[5-9]\./i.test(navigator.userAgent);
 
+    // Moody dark bakery atmosphere — one grand lamp above the table reveals players & cakes clearly
+    // while walls and kitchen corners stay noticeably darker and dramatic.
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xf1c2b2);
-    scene.fog = new THREE.Fog(0xf1c2b2, 6.5, 12.2);
+    scene.background = new THREE.Color(0x0b0705);
+    scene.fog = new THREE.FogExp2(0x0b0705, 0.168);
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
@@ -173,53 +347,72 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
 
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl && !isLowMemory,
-      powerPreference: 'high-performance',
+      powerPreference: isLowMemory ? 'default' : 'high-performance',
+      precision: isLowMemory ? 'mediump' : 'highp',
+      stencil: false,
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.1;
-    renderer.setPixelRatio(
-      isSoftwareGl || isLowMemory ? 1 : Math.min(window.devicePixelRatio || 1, 1.5),
-    );
+    renderer.toneMappingExposure = 1.02;
+    let activePixelRatio =
+      isSoftwareGl || isLowMemory ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
+    renderer.setPixelRatio(activePixelRatio);
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = isLowMemory ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = isLowMemory ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
     container.appendChild(renderer.domElement);
 
-    // Zero-dependency procedural studio environment reflections
+    // Subtle studio environment map (dimmed so dark outer walls stay moody while gold trims gleam)
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
     scene.environment = envTarget.texture;
+    scene.environmentIntensity = 0.12;
     pmremGenerator.dispose();
 
-    // Lightweight 2-Directional + 1-Hemisphere lighting rig (very fast on Mali/Adreno tablet GPUs!)
-    const hemi = new THREE.HemisphereLight(0xfff6e8, 0xb0825d, 1.0);
+    // Very low ambient hemisphere fill so unlit background stays dark while silhouettes read cleanly
+    const hemi = new THREE.HemisphereLight(0x322536, 0x0e0805, 0.12);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xffe7c2, 1.38);
-    keyLight.position.set(2.4, 4.2, 1.8);
-    keyLight.castShadow = !isSoftwareGl;
-    const shadowSize = isLowMemory ? 512 : 1024;
-    keyLight.shadow.mapSize.width = shadowSize;
-    keyLight.shadow.mapSize.height = shadowSize;
-    keyLight.shadow.camera.near = 0.8;
-    keyLight.shadow.camera.far = 11;
-    keyLight.shadow.camera.left = -3.0;
-    keyLight.shadow.camera.right = 3.0;
-    keyLight.shadow.camera.top = 3.0;
-    keyLight.shadow.camera.bottom = -3.0;
-    keyLight.shadow.bias = -0.0005;
-    keyLight.shadow.normalBias = 0.025;
-    scene.add(keyLight);
-
-    const fillRim = new THREE.DirectionalLight(0xdceeff, 0.42);
-    fillRim.position.set(-2.8, 2.2, -2.5);
-    scene.add(fillRim);
-
-    // Build closed warm bakery kitchen & shared low-RAM asset bank
+    // Build moody closed bakery kitchen & shared PBR asset bank
     const maxAniso = isLowMemory ? 1 : Math.min(4, renderer.capabilities.getMaxAnisotropy());
     const kitchen = buildBakeryKitchen(maxAniso);
     scene.add(kitchen.group);
+
+    // ONE grand centered overhead dome lamp lighting the table & all players
+    const shadowSize = isLowMemory ? 512 : 1024;
+    const centerLamp = buildCenterTableLamp(kitchen.assets, !isSoftwareGl, shadowSize);
+    scene.add(centerLamp.group);
+
+    // Transient warm orange-red explosion flash light
+    const boomLight = new THREE.PointLight(0xff7820, 0, 7.6, 1.7);
+    boomLight.position.set(0, 1.15, 0);
+    scene.add(boomLight);
+
+    // Track shared asset references so disposing a chef rig never destroys shared textures/materials
+    const sharedMats = new Set<THREE.Material>(kitchen.assets.materials);
+    const sharedGeos = new Set<THREE.BufferGeometry>(kitchen.assets.geometries);
+    const disposeChefSubtree = (root: THREE.Object3D) => {
+      root.traverse((obj) => {
+        const asSprite = obj as THREE.Sprite;
+        if (asSprite.isSprite && asSprite.material) {
+          asSprite.material.map?.dispose();
+          asSprite.material.dispose();
+          return;
+        }
+        const asMesh = obj as THREE.Mesh;
+        if (asMesh.isMesh) {
+          if (asMesh.geometry && !sharedGeos.has(asMesh.geometry)) {
+            asMesh.geometry.dispose();
+          }
+          const mats = Array.isArray(asMesh.material) ? asMesh.material : [asMesh.material];
+          mats.forEach((m) => {
+            if (m && !sharedMats.has(m)) {
+              m.dispose();
+            }
+          });
+        }
+      });
+    };
 
     const chefsGroup = new THREE.Group();
     const cakesGroup = new THREE.Group();
@@ -234,52 +427,140 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       isBot: boolean;
       reactionKind: 'none' | 'clean' | 'bomb' | 'sniff';
       reactionTimer: number;
+      // Bomb explosion gravity physics & charring state
+      physActive: boolean;
+      launched: boolean;
+      physPos: THREE.Vector3;
+      physVel: THREE.Vector3;
+      physRot: THREE.Euler;
+      physAngVel: THREE.Vector3;
+      physBounces: number;
+      charLevel: number;
+      charTarget: number;
+      emberGlow: number;
+      smolderTimer: number;
+      smolderAccum: number;
     }
     const chefEntries = new Map<string, ChefEntry>();
     const cakeEntries = new Map<string, CakeMeshBundle>();
 
-    // Ultra-lightweight sunlit golden dust motes floating in the bakery (14 tiny meshes, 1 geo/mat)
-    const moteGeo = new THREE.SphereGeometry(0.016, 4, 4);
+    // Floating warm golden dust motes right inside the single central lamp cone
+    const moteGeo = new THREE.SphereGeometry(0.012, 4, 4);
     const moteMat = new THREE.MeshBasicMaterial({
-      color: 0xfff0b8,
+      color: 0xffdf9a,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.48,
       depthWrite: false,
+      blending: THREE.AdditiveBlending,
     });
-    const motes = Array.from({ length: 14 }, (_, i) => {
+    const motes = Array.from({ length: 18 }, (_, i) => {
       const m = new THREE.Mesh(moteGeo, moteMat);
-      const bx = (Math.random() - 0.5) * 4.8;
-      const by = 1.05 + Math.random() * 1.9;
-      const bz = (Math.random() - 0.5) * 4.2;
+      const a = (i / 18) * Math.PI * 2;
+      const r = 0.25 + (i % 5) * 0.3;
+      const bx = Math.cos(a) * r;
+      const by = 0.96 + (i % 4) * 0.35;
+      const bz = Math.sin(a) * r;
       m.position.set(bx, by, bz);
       fxGroup.add(m);
-      return { mesh: m, bx, by, bz, phase: i * 0.9, speed: 0.35 + (i % 4) * 0.14 };
+      return { mesh: m, bx, by, bz, phase: i * 0.85, speed: 0.32 + (i % 4) * 0.12 };
     });
 
-    // Fixed pre-allocated explosion particle pool (ZERO GC / allocations on BOOM!)
-    const creamGeo = new THREE.SphereGeometry(0.055, 7, 5);
-    const smokeGeo = new THREE.SphereGeometry(0.1, 7, 5);
-    const creamPinkMat = new THREE.MeshStandardMaterial({ color: 0xff9db8, roughness: 0.55 });
-    const creamWhiteMat = new THREE.MeshStandardMaterial({ color: 0xfff8ef, roughness: 0.55 });
-    const sparkBurstMat = new THREE.MeshBasicMaterial({ color: 0xffd24a });
-    const smokeMatBase = new THREE.MeshBasicMaterial({
-      color: 0x625754,
+    // Procedural explosion textures & fixed pre-allocated particle pools (zero GC on BOOM!)
+    const expTex = createExplosionTextures();
+
+    const flashMat = new THREE.SpriteMaterial({
+      map: expTex.flashTex,
       transparent: true,
-      opacity: 0.52,
+      opacity: 0,
       depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const flashSprite = new THREE.Sprite(flashMat);
+    flashSprite.visible = false;
+    flashSprite.renderOrder = 15;
+    fxGroup.add(flashSprite);
+    let flashLife = -1;
+    const FLASH_MAX_LIFE = 0.22;
+
+    const ringGeo = new THREE.PlaneGeometry(1, 1);
+    const ringMat = new THREE.MeshBasicMaterial({
+      map: expTex.ringTex,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    const shockRing = new THREE.Mesh(ringGeo, ringMat);
+    shockRing.rotation.x = -Math.PI / 2;
+    shockRing.visible = false;
+    shockRing.renderOrder = 14;
+    fxGroup.add(shockRing);
+    let ringLife = -1;
+    const RING_MAX_LIFE = 0.48;
+
+    const firePool: FireParticle[] = Array.from({ length: 12 }, () => {
+      const mat = new THREE.SpriteMaterial({
+        map: expTex.fireTex,
+        color: _fireStartCol.clone(),
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      sprite.renderOrder = 12;
+      fxGroup.add(sprite);
+      return {
+        sprite,
+        mat,
+        active: false,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        rotSpeed: 0,
+        baseScale: 0.4,
+        life: 0,
+        maxLife: 0.5,
+      };
     });
 
-    const particlePool: PooledParticle[] = Array.from({ length: POOL_SIZE }, (_, i) => {
-      const isSmoke = i >= 18;
-      const isSpark = i >= 13 && i < 18;
-      const mat = isSmoke
-        ? smokeMatBase
-        : isSpark
-          ? sparkBurstMat
-          : i % 2 === 0
-            ? creamPinkMat
-            : creamWhiteMat;
-      const mesh = new THREE.Mesh(isSmoke ? smokeGeo : creamGeo, mat);
+    const smokePool: SmokeParticle[] = Array.from({ length: 24 }, () => {
+      const mat = new THREE.SpriteMaterial({
+        map: expTex.smokeTex,
+        color: _smokeSootCol.clone(),
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      sprite.renderOrder = 10;
+      fxGroup.add(sprite);
+      return {
+        sprite,
+        mat,
+        active: false,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        rotSpeed: 0,
+        baseScale: 0.4,
+        growFactor: 2.0,
+        baseOpacity: 0.72,
+        life: 0,
+        maxLife: 1.2,
+      };
+    });
+
+    const chunkGeo = new THREE.DodecahedronGeometry(0.044, 0);
+    const chunkPinkMat = new THREE.MeshStandardMaterial({ color: 0xf48da9, roughness: 0.62 });
+    const chunkWhiteMat = new THREE.MeshStandardMaterial({ color: 0xfcf2e1, roughness: 0.58 });
+    const chunkCharMat = new THREE.MeshStandardMaterial({ color: 0x261c18, roughness: 0.92 });
+    const chunkPool: ChunkParticle[] = Array.from({ length: 16 }, (_, i) => {
+      const mat = i % 3 === 0 ? chunkCharMat : i % 2 === 0 ? chunkPinkMat : chunkWhiteMat;
+      const mesh = new THREE.Mesh(chunkGeo, mat);
       mesh.visible = false;
       fxGroup.add(mesh);
       return {
@@ -288,31 +569,171 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         vx: 0,
         vy: 0,
         vz: 0,
+        rx: 0,
+        ry: 0,
+        rz: 0,
         life: 0,
-        maxLife: 1,
-        isSmoke,
+        maxLife: 1.0,
       };
     });
 
-    const spawnExplosionAt = (x: number, y: number, z: number) => {
-      for (let i = 0; i < particlePool.length; i++) {
-        const p = particlePool[i];
-        p.active = true;
-        p.life = 0;
-        p.maxLife = p.isSmoke ? 0.85 + Math.random() * 0.4 : 0.58 + Math.random() * 0.38;
-        p.mesh.visible = true;
-        p.mesh.position.set(x, y + 0.14, z);
-        const angle = (i / particlePool.length) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
-        const speed = p.isSmoke ? 0.45 + Math.random() * 0.95 : 1.0 + Math.random() * 2.1;
-        p.vx = Math.cos(angle) * speed;
-        p.vy = (p.isSmoke ? 1.15 : 1.7) + Math.random() * 2.1;
-        p.vz = Math.sin(angle) * speed;
-        const baseScale = p.isSmoke ? 0.72 + Math.random() * 0.6 : 0.65 + Math.random() * 0.75;
-        p.mesh.scale.setScalar(baseScale);
+    const emberPool: EmberParticle[] = Array.from({ length: 14 }, () => {
+      const mat = new THREE.SpriteMaterial({
+        map: expTex.emberTex,
+        color: 0xffd564,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      sprite.renderOrder = 13;
+      fxGroup.add(sprite);
+      return {
+        sprite,
+        mat,
+        active: false,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        life: 0,
+        maxLife: 0.7,
+      };
+    });
+
+    const spawnSmokeWisp = (
+      x: number,
+      y: number,
+      z: number,
+      scale: number,
+      opacity: number,
+      riseSpeed: number,
+    ) => {
+      for (let i = 0; i < smokePool.length; i++) {
+        const s = smokePool[i];
+        if (!s.active) {
+          s.active = true;
+          s.life = 0;
+          s.maxLife = 0.85 + Math.random() * 0.55;
+          s.vx = (Math.random() - 0.5) * 0.25;
+          s.vy = riseSpeed + Math.random() * 0.22;
+          s.vz = (Math.random() - 0.5) * 0.25;
+          s.rotSpeed = (Math.random() - 0.5) * 1.4;
+          s.baseScale = scale;
+          s.growFactor = 1.9;
+          s.baseOpacity = opacity;
+          s.mat.color.copy(_smokeSootCol);
+          s.mat.rotation = Math.random() * Math.PI * 2;
+          s.sprite.position.set(x, y, z);
+          s.sprite.scale.setScalar(scale);
+          s.sprite.visible = true;
+          return;
+        }
       }
     };
 
-    // Camera look & zoom state (smoothly damped yaw, pitch, fov)
+    const spawnExplosionAt = (x: number, y: number, z: number) => {
+      boomLight.position.set(x, y + 0.4, z);
+      boomLight.intensity = 34;
+
+      // 1. Instant bright starburst impact flash
+      flashSprite.position.set(x, y + 0.18, z);
+      flashSprite.scale.setScalar(0.28);
+      flashMat.opacity = 1;
+      flashMat.rotation = Math.random() * Math.PI * 2;
+      flashSprite.visible = true;
+      flashLife = 0;
+
+      // 2. Expanding horizontal shockwave ring across the table
+      shockRing.position.set(x, Math.max(0.81, y + 0.04), z);
+      shockRing.scale.setScalar(0.25);
+      ringMat.opacity = 0.95;
+      shockRing.visible = true;
+      ringLife = 0;
+
+      // 3. Fireball puff sprites (white-yellow -> fiery orange -> crimson)
+      for (let i = 0; i < firePool.length; i++) {
+        const f = firePool[i];
+        f.active = true;
+        f.life = 0;
+        f.maxLife = 0.36 + Math.random() * 0.28;
+        const a = (i / firePool.length) * Math.PI * 2 + (Math.random() - 0.5) * 0.6;
+        const spd = 0.55 + Math.random() * 1.35;
+        f.vx = Math.cos(a) * spd;
+        f.vy = 0.8 + Math.random() * 1.85;
+        f.vz = Math.sin(a) * spd;
+        f.rotSpeed = (Math.random() - 0.5) * 3.5;
+        f.baseScale = 0.36 + Math.random() * 0.34;
+        f.mat.color.copy(_fireStartCol);
+        f.mat.rotation = Math.random() * Math.PI * 2;
+        f.mat.opacity = 1;
+        f.sprite.position.set(x, y + 0.14, z);
+        f.sprite.scale.setScalar(f.baseScale);
+        f.sprite.visible = true;
+      }
+
+      // 4. Billowing soot smoke plumes
+      for (let i = 0; i < 14; i++) {
+        const s = smokePool[i];
+        s.active = true;
+        s.life = 0;
+        s.maxLife = 1.05 + Math.random() * 0.75;
+        const a = (i / 14) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
+        const spd = 0.38 + Math.random() * 1.05;
+        s.vx = Math.cos(a) * spd;
+        s.vy = 0.75 + Math.random() * 1.5;
+        s.vz = Math.sin(a) * spd;
+        s.rotSpeed = (Math.random() - 0.5) * 1.8;
+        s.baseScale = 0.32 + Math.random() * 0.28;
+        s.growFactor = 2.35;
+        s.baseOpacity = 0.78;
+        s.mat.color.copy(i % 2 === 0 ? _smokeWarmCol : _smokeSootCol);
+        s.mat.rotation = Math.random() * Math.PI * 2;
+        s.mat.opacity = s.baseOpacity;
+        s.sprite.position.set(x, y + 0.16, z);
+        s.sprite.scale.setScalar(s.baseScale);
+        s.sprite.visible = true;
+      }
+
+      // 5. Tumbling cake cream & charred debris chunks with gravity bounce
+      for (let i = 0; i < chunkPool.length; i++) {
+        const c = chunkPool[i];
+        c.active = true;
+        c.life = 0;
+        c.maxLife = 0.9 + Math.random() * 0.5;
+        const a = (i / chunkPool.length) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+        const spd = 1.2 + Math.random() * 2.4;
+        c.vx = Math.cos(a) * spd;
+        c.vy = 2.2 + Math.random() * 2.6;
+        c.vz = Math.sin(a) * spd;
+        c.rx = (Math.random() - 0.5) * 12;
+        c.ry = (Math.random() - 0.5) * 12;
+        c.rz = (Math.random() - 0.5) * 12;
+        c.mesh.position.set(x, y + 0.15, z);
+        c.mesh.scale.setScalar(0.65 + Math.random() * 0.85);
+        c.mesh.visible = true;
+      }
+
+      // 6. Bright fast ember sparks
+      for (let i = 0; i < emberPool.length; i++) {
+        const e = emberPool[i];
+        e.active = true;
+        e.life = 0;
+        e.maxLife = 0.48 + Math.random() * 0.42;
+        const a = Math.random() * Math.PI * 2;
+        const spd = 1.8 + Math.random() * 3.1;
+        e.vx = Math.cos(a) * spd;
+        e.vy = 1.8 + Math.random() * 3.2;
+        e.vz = Math.sin(a) * spd;
+        e.mat.opacity = 1;
+        e.sprite.position.set(x, y + 0.16, z);
+        e.sprite.scale.setScalar(0.08 + Math.random() * 0.08);
+        e.sprite.visible = true;
+      }
+    };
+
+    // Camera look, zoom & POV bomb launch recoil physics
     let targetYaw = 0;
     let targetPitch = -0.3;
     let currentYaw = 0;
@@ -320,6 +741,11 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     let targetFov = 58;
     let currentFov = 58;
     let shakeIntensity = 0;
+    let camLaunchY = 0;
+    let camLaunchVelY = 0;
+    let camRoll = 0;
+    let camRollVel = 0;
+    let lastRoundTracked = propsRef.current.round;
 
     const pressedKeys = new Set<string>();
     const isTypingTarget = (target: EventTarget | null) => {
@@ -360,7 +786,6 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     let lastX = 0;
     let lastY = 0;
     let totalDragDist = 0;
-
     const raycaster = new THREE.Raycaster();
 
     const handleWheel = (e: WheelEvent) => {
@@ -392,7 +817,6 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         return;
       }
 
-      // Mouse hover cursor feedback over selectable own cakes
       const rect = renderer.domElement.getBoundingClientRect();
       _vec2.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       _vec2.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -468,8 +892,14 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
 
     let frameId = 0;
     let disposed = false;
+    let pausedByVisibility = document.hidden;
+    let contextLost = false;
     let lastTime = performance.now();
     const startTime = lastTime;
+    // Adaptive fillrate fallback: if a weak tablet GPU runs slowly, drop pixel ratio cleanly once
+    let emaDt = 0.016;
+    let slowDuration = 0;
+    let downscaledOnce = false;
 
     function afterDraw(cb: () => void) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -491,6 +921,24 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       frameId = window.setTimeout(poll, 5);
     }
 
+    const resetChefPhysicsAndChar = (entry: ChefEntry) => {
+      entry.physActive = false;
+      entry.launched = false;
+      entry.physPos.set(0, 0, 0);
+      entry.physVel.set(0, 0, 0);
+      entry.physRot.set(0, 0, 0);
+      entry.physAngVel.set(0, 0, 0);
+      entry.physBounces = 0;
+      entry.charLevel = 0;
+      entry.charTarget = 0;
+      entry.emberGlow = 0;
+      entry.smolderTimer = 0;
+      entry.smolderAccum = 0;
+      entry.rig.actorGroup.position.set(0, 0, 0);
+      entry.rig.actorGroup.rotation.set(0, 0, 0);
+      entry.rig.applyCharLevel(0, 0);
+    };
+
     const syncDynamicEntities = (elapsed: number, dt: number) => {
       const {
         players: list,
@@ -498,7 +946,24 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         cakes: liveCakes,
         busyMap: liveBusy,
         selectedCakeId: activeCake,
+        round: currentRound,
       } = propsRef.current;
+
+      // Reset charred/launched chefs cleanly back into their chairs at the start of every new round
+      if (currentRound !== lastRoundTracked) {
+        lastRoundTracked = currentRound;
+        chefEntries.forEach((entry) => resetChefPhysicsAndChar(entry));
+        camLaunchY = 0;
+        camLaunchVelY = 0;
+        camRoll = 0;
+        camRollVel = 0;
+      }
+
+      // Subtle organic Edison filament flicker on the SINGLE central overhead table lamp
+      const lampFlicker =
+        0.965 + Math.sin(elapsed * 4.2) * 0.02 + Math.cos(elapsed * 9.3) * 0.015;
+      centerLamp.spotLight.intensity = centerLamp.baseSpotIntensity * lampFlicker;
+      centerLamp.fillPoint.intensity = centerLamp.baseFillIntensity * lampFlicker;
 
       const selfIdx = list.findIndex((p) => p.uid === selfUid);
       const ordered = selfIdx >= 0 ? [...list.slice(selfIdx), ...list.slice(0, selfIdx)] : list;
@@ -507,25 +972,24 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       const angleByUid = new Map<string, number>();
       const validOpponentUids = new Set<string>();
 
-      // Consume pending reaction trigger (chef emote + cake squash-and-stretch)
       if (pendingReactionRef.current) {
         const react = pendingReactionRef.current;
         pendingReactionRef.current = null;
         if (react.cakeId) {
           const targetCake = cakeEntries.get(react.cakeId);
           if (targetCake) {
-            targetCake.bounceAmount = react.kind === 'sniff' ? 0.16 : 0.28;
+            targetCake.bounceAmount = react.kind === 'sniff' ? 0.18 : 0.3;
           }
         }
         if (react.kind === 'trade') {
           cakeEntries.forEach((b) => {
-            b.bounceAmount = Math.max(b.bounceAmount, 0.22);
+            b.bounceAmount = Math.max(b.bounceAmount, 0.24);
           });
         }
         const targetChef = chefEntries.get(react.actorUid);
         if (targetChef && react.kind !== 'trade') {
           targetChef.reactionKind = react.kind;
-          targetChef.reactionTimer = react.kind === 'bomb' ? 1.1 : 0.9;
+          targetChef.reactionTimer = react.kind === 'bomb' ? 1.2 : 0.95;
         }
       }
 
@@ -546,13 +1010,14 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
           entry.busy !== isBusy ||
           entry.isBot !== isBot
         ) {
-          if (entry) {
-            chefsGroup.remove(entry.rig.group);
-            disposeObjectSubtree(entry.rig.group);
+          const prev = entry;
+          if (prev) {
+            chefsGroup.remove(prev.rig.group);
+            disposeChefSubtree(prev.rig.group);
           }
-          const rig = buildChefCharacter(player.color);
+          const rig = buildChefCharacter(player.color, kitchen.assets);
           const sprite = makeNameplateSprite(player.name, player.color, isBusy, isBot);
-          sprite.position.set(0, 1.84, 0);
+          sprite.position.set(0, 1.88, 0);
           rig.group.add(sprite);
           chefsGroup.add(rig.group);
           entry = {
@@ -561,9 +1026,26 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
             name: player.name,
             busy: isBusy,
             isBot,
-            reactionKind: entry?.reactionKind ?? 'none',
-            reactionTimer: entry?.reactionTimer ?? 0,
+            reactionKind: prev?.reactionKind ?? 'none',
+            reactionTimer: prev?.reactionTimer ?? 0,
+            physActive: prev?.physActive ?? false,
+            launched: prev?.launched ?? false,
+            physPos: prev ? prev.physPos.clone() : new THREE.Vector3(),
+            physVel: prev ? prev.physVel.clone() : new THREE.Vector3(),
+            physRot: prev ? prev.physRot.clone() : new THREE.Euler(),
+            physAngVel: prev ? prev.physAngVel.clone() : new THREE.Vector3(),
+            physBounces: prev?.physBounces ?? 0,
+            charLevel: prev?.charLevel ?? 0,
+            charTarget: prev?.charTarget ?? 0,
+            emberGlow: prev?.emberGlow ?? 0,
+            smolderTimer: prev?.smolderTimer ?? 0,
+            smolderAccum: prev?.smolderAccum ?? 0,
           };
+          if (entry.charLevel > 0) {
+            entry.rig.applyCharLevel(entry.charLevel, entry.emberGlow);
+          }
+          entry.rig.actorGroup.position.copy(entry.physPos);
+          entry.rig.actorGroup.rotation.copy(entry.physRot);
           chefEntries.set(player.uid, entry);
         }
 
@@ -575,65 +1057,170 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         );
         entry.rig.group.lookAt(0, 0, 0);
 
-        // Animate breathing, idle curiosity glance, busy thinking tilt & reactions!
+        // Smooth charring + cooling ember glow
+        if (entry.charLevel !== entry.charTarget || entry.emberGlow > 0.005) {
+          entry.charLevel = THREE.MathUtils.damp(entry.charLevel, entry.charTarget, 14, dt);
+          entry.emberGlow = THREE.MathUtils.damp(entry.emberGlow, 0, 2.2, dt);
+          entry.rig.applyCharLevel(entry.charLevel, entry.emberGlow);
+        }
+
+        // Real gravity launch physics when blasted by a bomb!
+        if (entry.physActive) {
+          const GRAVITY = -12.4;
+          entry.physVel.y += GRAVITY * dt;
+          entry.physPos.addScaledVector(entry.physVel, dt);
+          entry.physRot.x += entry.physAngVel.x * dt;
+          entry.physRot.y += entry.physAngVel.y * dt;
+          entry.physRot.z += entry.physAngVel.z * dt;
+
+          // Keep knocked-back chef inside the kitchen perimeter (soft wall bounce)
+          if (entry.physPos.z < -1.75) {
+            entry.physPos.z = -1.75;
+            entry.physVel.z = Math.abs(entry.physVel.z) * 0.38;
+            entry.physAngVel.multiplyScalar(0.7);
+          }
+          if (Math.abs(entry.physPos.x) > 1.5) {
+            entry.physPos.x = Math.sign(entry.physPos.x) * 1.5;
+            entry.physVel.x *= -0.4;
+          }
+
+          // Floor bounce under gravity
+          if (entry.physPos.y <= 0.1) {
+            entry.physPos.y = 0.1;
+            if (Math.abs(entry.physVel.y) > 0.75 && entry.physBounces < 2) {
+              entry.physVel.y = Math.abs(entry.physVel.y) * 0.38;
+              entry.physVel.x *= 0.55;
+              entry.physVel.z *= 0.55;
+              entry.physAngVel.multiplyScalar(0.55);
+              entry.physBounces += 1;
+              entry.rig.actorGroup.getWorldPosition(_tmpWorldPos);
+              spawnSmokeWisp(_tmpWorldPos.x, 0.28, _tmpWorldPos.z, 0.28, 0.45, 0.5);
+            } else {
+              // Settle sprawled & blackened on the floor until next round!
+              entry.physVel.set(0, 0, 0);
+              entry.physAngVel.set(0, 0, 0);
+              entry.physActive = false;
+              entry.physRot.x = THREE.MathUtils.clamp(entry.physRot.x, -1.52, -1.15);
+            }
+          }
+        }
+        entry.rig.actorGroup.position.copy(entry.physPos);
+        entry.rig.actorGroup.rotation.copy(entry.physRot);
+
+        // Occasional rising soot smoke wisps from blackened smoldering chef
+        if (entry.smolderTimer > 0) {
+          entry.smolderTimer = Math.max(0, entry.smolderTimer - dt);
+          entry.smolderAccum += dt;
+          if (entry.smolderAccum >= 0.26) {
+            entry.smolderAccum = 0;
+            entry.rig.headGroup.getWorldPosition(_tmpWorldPos);
+            spawnSmokeWisp(
+              _tmpWorldPos.x + (Math.random() - 0.5) * 0.16,
+              _tmpWorldPos.y + 0.18,
+              _tmpWorldPos.z + (Math.random() - 0.5) * 0.16,
+              0.2 + Math.random() * 0.14,
+              0.38,
+              0.45,
+            );
+          }
+        }
+
+        // Lively breathing, glances, articulated shoulder/elbow arm gestures & brows
         const phase = elapsed * 2.1 + idx * 1.45;
         let bodyBounceY = 0;
         let bodyTiltX = 0;
         let headYaw = Math.sin(elapsed * 0.72 + idx * 2.1) * 0.16;
-        let headTiltZ = isBusy ? 0.12 + Math.sin(elapsed * 3.0) * 0.04 : Math.sin(phase * 0.5) * 0.03;
-        let handLY = 0.3 + Math.sin(phase) * 0.018;
-        let handRY = 0.3 + Math.sin(phase + 1.0) * 0.018;
-        let handLZ = 0.26;
-        let handRZ = 0.26;
+        let headTiltZ = isBusy ? 0.11 + Math.sin(elapsed * 3.0) * 0.04 : Math.sin(phase * 0.5) * 0.03;
 
-        if (isBusy) {
-          handRY = 0.48 + Math.sin(elapsed * 4.5) * 0.03;
-          handRZ = 0.2;
-          bodyTiltX = 0.06;
+        // Natural seated arm rest pose (elbows softly bent inward over the table)
+        let armLRotX = -0.18 + Math.sin(phase) * 0.04;
+        let armRRotX = -0.18 + Math.sin(phase + 1.0) * 0.04;
+        let armLRotZ = 0.08;
+        let armRRotZ = -0.08;
+        let foreLRotX = -0.14;
+        let foreRRotX = -0.14;
+        let foreLRotY = 0.28;
+        let foreRRotY = -0.28;
+        let browY = 0.222;
+        let browRot = 0.08;
+
+        if (entry.launched) {
+          // Arms thrown dramatically up & wide in shock while blackened!
+          bodyTiltX = 0;
+          headYaw = 0;
+          headTiltZ = 0.18;
+          armLRotX = -1.65;
+          armRRotX = -1.65;
+          armLRotZ = 0.52;
+          armRRotZ = -0.52;
+          foreLRotX = -0.22;
+          foreRRotX = -0.22;
+          foreLRotY = 0.1;
+          foreRRotY = -0.1;
+          browY = 0.252;
+          browRot = 0.34;
+        } else {
+          if (isBusy) {
+            armRRotX = -0.58 + Math.sin(elapsed * 4.2) * 0.08;
+            armRRotZ = -0.16;
+            foreRRotX = -0.35 + Math.cos(elapsed * 4.2) * 0.12;
+            foreRRotY = -0.42;
+            bodyTiltX = 0.07;
+            browY = 0.218;
+            browRot = -0.14;
+          }
+
+          if (entry.reactionTimer > 0) {
+            entry.reactionTimer = Math.max(0, entry.reactionTimer - dt);
+            const t = entry.reactionTimer;
+            if (entry.reactionKind === 'clean') {
+              bodyBounceY = Math.abs(Math.sin(t * 14)) * 0.08 * t;
+              armLRotX = -1.05 + Math.sin(t * 15) * 0.22;
+              armRRotX = -1.05 + Math.cos(t * 15) * 0.22;
+              foreLRotX = -0.55;
+              foreRRotX = -0.55;
+              headTiltZ = Math.sin(t * 12) * 0.12;
+              browY = 0.242;
+              browRot = 0.18;
+            } else if (entry.reactionKind === 'sniff') {
+              bodyTiltX = 0.22 * Math.sin(t * Math.PI);
+              headYaw = 0;
+              armLRotX = -0.45;
+              armRRotX = -0.45;
+              foreLRotY = 0.42;
+              foreRRotY = -0.42;
+              browY = 0.216;
+              browRot = -0.22;
+            }
+            if (entry.reactionTimer === 0) {
+              entry.reactionKind = 'none';
+            }
+          }
         }
 
-        if (entry.reactionTimer > 0) {
-          entry.reactionTimer = Math.max(0, entry.reactionTimer - dt);
-          const t = entry.reactionTimer;
-          if (entry.reactionKind === 'clean') {
-            bodyBounceY = Math.abs(Math.sin(t * 14)) * 0.075 * t;
-            handLY = 0.5 + Math.sin(t * 14) * 0.08;
-            handRY = 0.5 + Math.sin(t * 14) * 0.08;
-            headTiltZ = Math.sin(t * 12) * 0.12;
-          } else if (entry.reactionKind === 'bomb') {
-            const shake = Math.sin(t * 36) * 0.14 * t;
-            bodyTiltX = -0.22 * t;
-            headTiltZ = shake;
-            headYaw = shake * 1.4;
-            bodyBounceY = Math.sin(t * Math.PI * 2) * 0.05 * t;
-            handLY = 0.56;
-            handRY = 0.56;
-            handLZ = 0.18;
-            handRZ = 0.18;
-          } else if (entry.reactionKind === 'sniff') {
-            bodyTiltX = 0.22 * Math.sin(t * Math.PI);
-            headYaw = 0;
-            handLZ = 0.32;
-            handRZ = 0.32;
-          }
-          if (entry.reactionTimer === 0) {
-            entry.reactionKind = 'none';
-          }
-        }
-
-        const breath = 1 + Math.sin(phase) * 0.018;
+        const breath = entry.launched ? 1 : 1 + Math.sin(phase) * 0.018;
         entry.rig.bodyGroup.scale.set(1, breath, 1);
         entry.rig.bodyGroup.position.y = 0.52 + bodyBounceY;
         entry.rig.bodyGroup.rotation.x = bodyTiltX;
-        entry.rig.headGroup.rotation.set(isBusy ? 0.08 : Math.sin(phase * 0.7) * 0.03, headYaw, headTiltZ);
-        entry.rig.handL.position.set(-0.2, handLY, handLZ);
-        entry.rig.handR.position.set(0.2, handRY, handRZ);
+        entry.rig.headGroup.rotation.set(
+          entry.launched ? -0.12 : isBusy ? 0.08 : Math.sin(phase * 0.7) * 0.03,
+          headYaw,
+          headTiltZ,
+        );
+        entry.rig.armL.rotation.set(armLRotX, 0, armLRotZ);
+        entry.rig.armR.rotation.set(armRRotX, 0, armRRotZ);
+        entry.rig.forearmL.rotation.set(foreLRotX, foreLRotY, 0);
+        entry.rig.forearmR.rotation.set(foreRRotX, foreRRotY, 0);
+        entry.rig.browL.position.y = browY;
+        entry.rig.browR.position.y = browY;
+        entry.rig.browL.rotation.z = browRot;
+        entry.rig.browR.rotation.z = -browRot;
       });
 
       chefEntries.forEach((entry, uid) => {
         if (!validOpponentUids.has(uid)) {
           chefsGroup.remove(entry.rig.group);
-          disposeObjectSubtree(entry.rig.group);
+          disposeChefSubtree(entry.rig.group);
           chefEntries.delete(uid);
         }
       });
@@ -666,14 +1253,13 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
           const isSelected = ownerUid === selfUid && cake.id === activeCake;
           bundle.updateVisualState(cake.bitesLeft, cake.exploded, isSelected);
 
-          // Elastic squash-and-stretch cake bounce
           if (bundle.bodyGroup.visible) {
             bundle.bounceAmount = THREE.MathUtils.damp(bundle.bounceAmount, 0, 8.5, dt);
             const sq = Math.sin(elapsed * 22 + idx) * bundle.bounceAmount;
             const bs = bundle.baseScale;
             bundle.bodyGroup.scale.set(
               bs * (1 + sq * 0.45),
-              (0.85 + bs * 0.15) * (1 - sq * 0.38),
+              (0.86 + bs * 0.14) * (1 - sq * 0.38),
               bs * (1 + sq * 0.45),
             );
           }
@@ -683,10 +1269,11 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
             bundle.glowRing.scale.set(pulse, pulse, 1);
           }
           if (bundle.sparkMesh.visible) {
-            const sp = 0.74 + Math.sin(elapsed * 22 + idx) * 0.38;
+            const sp = 0.74 + Math.sin(elapsed * 22 + idx) * 0.36;
             bundle.sparkMesh.scale.setScalar(sp);
-            bundle.sparkMesh.rotation.y = elapsed * 6.2;
-            bundle.fuseMesh.rotation.z = -0.22 + Math.sin(elapsed * 9 + idx) * 0.05;
+            bundle.sparkMesh.rotation.y = elapsed * 6.8;
+            bundle.sparkHalo.scale.setScalar(0.85 + Math.sin(elapsed * 18 + idx) * 0.25);
+            bundle.fuseMesh.rotation.z = Math.sin(elapsed * 9 + idx) * 0.04;
           }
         });
       });
@@ -699,6 +1286,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         }
       });
 
+      // Handle bomb explosion trigger: layered fireball FX + launch & blacken bombed player!
       if (pendingExplosionRef.current) {
         const trigger = pendingExplosionRef.current;
         pendingExplosionRef.current = null;
@@ -712,50 +1300,206 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         } else {
           spawnExplosionAt(0, 0.86, 0.45);
         }
-        shakeIntensity = trigger.ownerUid === selfUid ? 0.14 : 0.06;
+
+        if (trigger.ownerUid === selfUid) {
+          // Physical POV camera jump & tumble recoil!
+          shakeIntensity = 0.22;
+          camLaunchVelY = 3.25;
+          camRollVel = (Math.random() > 0.5 ? 1 : -1) * 1.4;
+        } else {
+          shakeIntensity = 0.09;
+          const victim = chefEntries.get(trigger.ownerUid);
+          if (victim) {
+            victim.launched = true;
+            victim.physActive = true;
+            victim.physBounces = 0;
+            victim.physPos.set(0, 0.05, 0);
+            // Blasted straight UP into the air & backward away from the table under gravity!
+            victim.physVel.set(
+              (Math.random() - 0.5) * 1.15,
+              5.65 + Math.random() * 0.9,
+              -(1.35 + Math.random() * 0.45),
+            );
+            victim.physAngVel.set(
+              -(5.5 + Math.random() * 2.2),
+              (Math.random() - 0.5) * 4.4,
+              (Math.random() - 0.5) * 3.8,
+            );
+            victim.charTarget = 1.0;
+            victim.charLevel = 0.86;
+            victim.emberGlow = 1.0;
+            victim.smolderTimer = 7.0;
+            victim.smolderAccum = 0;
+            victim.rig.applyCharLevel(victim.charLevel, victim.emberGlow);
+          }
+        }
       }
 
-      // Gently float warm sunlit dust motes
+      // Gently float golden dust motes right inside the single central overhead lamp cone
       for (let i = 0; i < motes.length; i++) {
         const m = motes[i];
-        m.mesh.position.x = m.bx + Math.sin(elapsed * m.speed + m.phase) * 0.18;
-        m.mesh.position.y = m.by + Math.cos(elapsed * m.speed * 0.8 + m.phase) * 0.12;
-        m.mesh.position.z = m.bz + Math.sin(elapsed * m.speed * 0.6 + m.phase * 1.3) * 0.14;
+        m.mesh.position.x = m.bx + Math.sin(elapsed * m.speed + m.phase) * 0.14;
+        m.mesh.position.y = m.by + Math.cos(elapsed * m.speed * 0.8 + m.phase) * 0.1;
+        m.mesh.position.z = m.bz + Math.sin(elapsed * m.speed * 0.6 + m.phase * 1.3) * 0.12;
       }
     };
 
     const tick = () => {
-      if (disposed) return;
+      if (disposed || pausedByVisibility || contextLost) return;
       const now = performance.now();
-      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      const rawDt = (now - lastTime) / 1000;
+      const dt = Math.min(rawDt, 0.05);
       lastTime = now;
       const elapsed = (now - startTime) / 1000;
 
+      if (!isSoftwareGl && !downscaledOnce && rawDt < 0.25) {
+        emaDt = emaDt * 0.92 + rawDt * 0.08;
+        if (emaDt > 0.055) {
+          slowDuration += dt;
+          if (slowDuration > 2.2) {
+            downscaledOnce = true;
+            activePixelRatio = Math.min(activePixelRatio, 0.78);
+            renderer.setPixelRatio(activePixelRatio);
+            const w = container.clientWidth || window.innerWidth;
+            const h = container.clientHeight || window.innerHeight;
+            renderer.setSize(w, h);
+          }
+        } else {
+          slowDuration = Math.max(0, slowDuration - dt * 0.5);
+        }
+      }
+
       syncDynamicEntities(elapsed, dt);
 
-      // Update pooled explosion particles (zero allocations!)
-      for (let i = 0; i < particlePool.length; i++) {
-        const p = particlePool[i];
-        if (!p.active) continue;
-        p.life += dt;
-        if (p.life >= p.maxLife) {
-          p.active = false;
-          p.mesh.visible = false;
+      // Fade transient bomb explosion flash light smoothly
+      if (boomLight.intensity > 0.05) {
+        boomLight.intensity = THREE.MathUtils.damp(boomLight.intensity, 0, 5.8, dt);
+      } else {
+        boomLight.intensity = 0;
+      }
+
+      // Starburst impact flash update
+      if (flashLife >= 0) {
+        flashLife += dt;
+        if (flashLife >= FLASH_MAX_LIFE) {
+          flashLife = -1;
+          flashSprite.visible = false;
+        } else {
+          const r = flashLife / FLASH_MAX_LIFE;
+          const sc = 0.35 + Math.sin(r * Math.PI * 0.65) * 1.85;
+          flashSprite.scale.setScalar(sc);
+          flashMat.opacity = 1 - r * r;
+          flashMat.rotation += dt * 4.5;
+        }
+      }
+
+      // Expanding shockwave ring update
+      if (ringLife >= 0) {
+        ringLife += dt;
+        if (ringLife >= RING_MAX_LIFE) {
+          ringLife = -1;
+          shockRing.visible = false;
+        } else {
+          const r = ringLife / RING_MAX_LIFE;
+          const eased = 1 - Math.pow(1 - r, 2.5);
+          shockRing.scale.setScalar(0.25 + eased * 2.55);
+          ringMat.opacity = (1 - r) * 0.9;
+        }
+      }
+
+      // Fireball puff sprites update (white-yellow -> fiery orange -> dark red)
+      for (let i = 0; i < firePool.length; i++) {
+        const f = firePool[i];
+        if (!f.active) continue;
+        f.life += dt;
+        if (f.life >= f.maxLife) {
+          f.active = false;
+          f.sprite.visible = false;
           continue;
         }
-        const lr = p.life / p.maxLife;
-        p.vy += (p.isSmoke ? 0.45 : -5.8) * dt;
-        p.mesh.position.x += p.vx * dt;
-        p.mesh.position.y += p.vy * dt;
-        p.mesh.position.z += p.vz * dt;
-        if (p.isSmoke) {
-          p.mesh.scale.setScalar((1 - lr * 0.4) * (1 + lr * 0.85));
-        } else if (p.mesh.position.y < 0.8 && p.vy < 0) {
-          p.mesh.position.y = 0.8;
-          p.vy *= -0.24;
-          p.vx *= 0.6;
-          p.vz *= 0.6;
+        const lr = f.life / f.maxLife;
+        f.vx *= 1 - Math.min(1, dt * 3.0);
+        f.vz *= 1 - Math.min(1, dt * 3.0);
+        f.vy += 1.4 * dt;
+        f.sprite.position.x += f.vx * dt;
+        f.sprite.position.y += f.vy * dt;
+        f.sprite.position.z += f.vz * dt;
+        f.sprite.scale.setScalar(f.baseScale * (0.7 + lr * 1.6));
+        f.mat.rotation += f.rotSpeed * dt;
+        if (lr < 0.38) {
+          f.mat.color.copy(_fireStartCol).lerp(_fireMidCol, lr / 0.38);
+        } else {
+          f.mat.color.copy(_fireMidCol).lerp(_fireEndCol, (lr - 0.38) / 0.62);
         }
+        f.mat.opacity = 1 - lr * lr;
+      }
+
+      // Billowing volumetric smoke sprites update
+      for (let i = 0; i < smokePool.length; i++) {
+        const s = smokePool[i];
+        if (!s.active) continue;
+        s.life += dt;
+        if (s.life >= s.maxLife) {
+          s.active = false;
+          s.sprite.visible = false;
+          continue;
+        }
+        const lr = s.life / s.maxLife;
+        s.vx *= 1 - Math.min(1, dt * 1.8);
+        s.vz *= 1 - Math.min(1, dt * 1.8);
+        s.vy += 0.38 * dt;
+        s.sprite.position.x += s.vx * dt;
+        s.sprite.position.y += s.vy * dt;
+        s.sprite.position.z += s.vz * dt;
+        s.sprite.scale.setScalar(s.baseScale * (0.75 + lr * s.growFactor));
+        s.mat.rotation += s.rotSpeed * dt;
+        s.mat.opacity = s.baseOpacity * (lr < 0.16 ? lr / 0.16 : 1 - (lr - 0.16) / 0.84);
+      }
+
+      // Tumbling cake & charred debris chunks update (gravity + tabletop bounce)
+      for (let i = 0; i < chunkPool.length; i++) {
+        const c = chunkPool[i];
+        if (!c.active) continue;
+        c.life += dt;
+        if (c.life >= c.maxLife) {
+          c.active = false;
+          c.mesh.visible = false;
+          continue;
+        }
+        c.vy -= 11.2 * dt;
+        c.mesh.position.x += c.vx * dt;
+        c.mesh.position.y += c.vy * dt;
+        c.mesh.position.z += c.vz * dt;
+        c.mesh.rotation.x += c.rx * dt;
+        c.mesh.rotation.y += c.ry * dt;
+        c.mesh.rotation.z += c.rz * dt;
+        if (c.mesh.position.y < 0.8 && c.vy < 0) {
+          c.mesh.position.y = 0.8;
+          c.vy *= -0.34;
+          c.vx *= 0.62;
+          c.vz *= 0.62;
+          c.rx *= 0.6;
+          c.ry *= 0.6;
+          c.rz *= 0.6;
+        }
+      }
+
+      // Bright flying ember sparks update
+      for (let i = 0; i < emberPool.length; i++) {
+        const e = emberPool[i];
+        if (!e.active) continue;
+        e.life += dt;
+        if (e.life >= e.maxLife) {
+          e.active = false;
+          e.sprite.visible = false;
+          continue;
+        }
+        const lr = e.life / e.maxLife;
+        e.vy -= 8.4 * dt;
+        e.sprite.position.x += e.vx * dt;
+        e.sprite.position.y += e.vy * dt;
+        e.sprite.position.z += e.vz * dt;
+        e.mat.opacity = 1 - lr;
       }
 
       // Keyboard camera look (Arrow keys / WASD)
@@ -781,18 +1525,39 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         camera.updateProjectionMatrix();
       }
 
-      _targetEuler.set(currentPitch, currentYaw, 0, 'YXZ');
+      // POV camera gravity hop & roll recoil when the local player hits a bomb
+      if (camLaunchY > 0.001 || Math.abs(camLaunchVelY) > 0.01) {
+        camLaunchVelY -= 12.2 * dt;
+        camLaunchY += camLaunchVelY * dt;
+        if (camLaunchY <= 0) {
+          camLaunchY = 0;
+          if (Math.abs(camLaunchVelY) > 0.7) {
+            camLaunchVelY = Math.abs(camLaunchVelY) * 0.28;
+          } else {
+            camLaunchVelY = 0;
+          }
+        }
+      }
+      if (Math.abs(camRoll) > 0.001 || Math.abs(camRollVel) > 0.01) {
+        camRoll += camRollVel * dt;
+        camRollVel = THREE.MathUtils.damp(camRollVel, 0, 5.5, dt);
+        camRoll = THREE.MathUtils.damp(camRoll, 0, 6.0, dt);
+      } else {
+        camRoll = 0;
+      }
+
+      _targetEuler.set(currentPitch, currentYaw, camRoll, 'YXZ');
       camera.quaternion.setFromEuler(_targetEuler);
 
       if (shakeIntensity > 0.002) {
         camera.position.set(
           BASE_CAM_X + (Math.random() - 0.5) * shakeIntensity,
-          BASE_CAM_Y + (Math.random() - 0.5) * shakeIntensity,
+          BASE_CAM_Y + camLaunchY + (Math.random() - 0.5) * shakeIntensity,
           BASE_CAM_Z + (Math.random() - 0.5) * shakeIntensity * 0.5,
         );
-        shakeIntensity = THREE.MathUtils.damp(shakeIntensity, 0, 7.5, dt);
+        shakeIntensity = THREE.MathUtils.damp(shakeIntensity, 0, 6.8, dt);
       } else {
-        camera.position.set(BASE_CAM_X, BASE_CAM_Y, BASE_CAM_Z);
+        camera.position.set(BASE_CAM_X, BASE_CAM_Y + camLaunchY, BASE_CAM_Z);
         shakeIntensity = 0;
       }
 
@@ -804,16 +1569,50 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       }
     };
 
-    if (isSoftwareGl) {
-      afterDraw(tick);
-    } else {
-      frameId = requestAnimationFrame(tick);
-    }
+    const scheduleNextFrame = () => {
+      if (disposed || pausedByVisibility || contextLost) return;
+      if (isSoftwareGl) {
+        afterDraw(tick);
+      } else {
+        frameId = requestAnimationFrame(tick);
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        pausedByVisibility = true;
+        cancelAnimationFrame(frameId);
+        window.clearTimeout(frameId);
+      } else {
+        pausedByVisibility = false;
+        lastTime = performance.now();
+        scheduleNextFrame();
+      }
+    };
+    const handleContextLost = (e: Event) => {
+      e.preventDefault();
+      contextLost = true;
+      cancelAnimationFrame(frameId);
+      window.clearTimeout(frameId);
+    };
+    const handleContextRestored = () => {
+      contextLost = false;
+      lastTime = performance.now();
+      scheduleNextFrame();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    canvasEl.addEventListener('webglcontextlost', handleContextLost, false);
+    canvasEl.addEventListener('webglcontextrestored', handleContextRestored, false);
+
+    scheduleNextFrame();
 
     return () => {
       disposed = true;
       cancelAnimationFrame(frameId);
       window.clearTimeout(frameId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      canvasEl.removeEventListener('webglcontextlost', handleContextLost);
+      canvasEl.removeEventListener('webglcontextrestored', handleContextRestored);
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
@@ -824,18 +1623,29 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       canvasEl.removeEventListener('pointercancel', handlePointerUp);
       canvasEl.removeEventListener('wheel', handleWheel);
 
-      chefEntries.forEach((entry) => disposeObjectSubtree(entry.rig.group));
+      chefEntries.forEach((entry) => disposeChefSubtree(entry.rig.group));
       cakeEntries.forEach((bundle) => (bundle.hitProxy.material as THREE.Material).dispose());
+      centerLamp.group.traverse((obj) => {
+        const asMesh = obj as THREE.Mesh;
+        if (asMesh.isMesh && asMesh.geometry && !sharedGeos.has(asMesh.geometry)) {
+          asMesh.geometry.dispose();
+        }
+      });
       kitchen.dispose();
       envTarget.dispose();
+      expTex.dispose();
       moteGeo.dispose();
       moteMat.dispose();
-      creamGeo.dispose();
-      smokeGeo.dispose();
-      creamPinkMat.dispose();
-      creamWhiteMat.dispose();
-      sparkBurstMat.dispose();
-      smokeMatBase.dispose();
+      flashMat.dispose();
+      ringGeo.dispose();
+      ringMat.dispose();
+      firePool.forEach((f) => f.mat.dispose());
+      smokePool.forEach((s) => s.mat.dispose());
+      chunkGeo.dispose();
+      chunkPinkMat.dispose();
+      chunkWhiteMat.dispose();
+      chunkCharMat.dispose();
+      emberPool.forEach((e) => e.mat.dispose());
       renderer.dispose();
       if (canvasEl.parentNode === container) {
         container.removeChild(canvasEl);

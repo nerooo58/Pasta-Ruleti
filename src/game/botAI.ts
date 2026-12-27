@@ -142,10 +142,23 @@ export function getBotGreeting(bot: RoomPlayer): string {
   return pickRandom(GREETINGS_BY_PERSONALITY[personality]);
 }
 
+const PROACTIVE_GIFT_BLUFFS = [
+  'Sana özel bir ikram şef, benden olsun! 🎁',
+  'Bu kadar pastayı tek başıma bitiremem, afiyet olsun!',
+  'Gözün kaldı diye sana bıraktım, hemen bir ısırık al! 😄',
+  'Sana hediye pasta! Bana sonra teşekkür edersin!',
+];
+
 export function getBotProactiveMessage(knowsOwnIsBomb: boolean): string {
   return knowsOwnIsBomb
     ? pickRandom(PROACTIVE_BOMB_BLUFFS)
     : pickRandom(PROACTIVE_FRIENDLY_OFFERS);
+}
+
+export function getBotGiftMessage(knowsOwnIsBomb: boolean): string {
+  return knowsOwnIsBomb
+    ? pickRandom(PROACTIVE_GIFT_BLUFFS)
+    : pickRandom(['Al bakalım şef, ikramım olsun!', 'Paylaşmak güzeldir, afiyet olsun!']);
 }
 
 export function getBotChatReply(bot: RoomPlayer, userText: string): string {

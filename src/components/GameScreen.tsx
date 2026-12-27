@@ -14,6 +14,8 @@ import {
 import {
   beginActiveRound,
   closeNegotiation,
+  directGiveCake,
+  directSwapCakes,
   giveCakeInNegotiation,
   hostPeekCakeNextBiteIsBomb,
   hostResolveAction,
@@ -34,6 +36,7 @@ import {
   decideBotSwapResponse,
   getBotActionDelayMs,
   getBotChatReply,
+  getBotGiftMessage,
   getBotGreeting,
   getBotProactiveMessage,
   type BotSniffMemo,
@@ -111,6 +114,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
   const latestGameRef = useRef<GameStateData | null>(null);
   const latestPlayersRef = useRef<RoomPlayer[]>([]);
   const latestServerOffsetRef = useRef<number>(0);
+  const isActingRef = useRef(false);
 
   const getServerNow = useCallback(() => Date.now() + serverOffsetMs, [serverOffsetMs]);
 
@@ -235,11 +239,11 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     void configureDisconnectCleanup(roomCode, currentUid, humanCount <= 1);
   }, [roomCode, currentUid, humanCount, Boolean(room)]);
 
-  // Live clock tick (every 200ms for smooth countdown display)
+  // Live clock tick (every 250ms — smooth 1s countdown with fewer React re-renders on low-RAM tablets)
   useEffect(() => {
     const interval = window.setInterval(() => {
       setNowMs(Date.now() + serverOffsetMs);
-    }, 200);
+    }, 250);
     return () => window.clearInterval(interval);
   }, [serverOffsetMs]);
 
@@ -323,7 +327,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
       botLastRepliedMsgRef.current = {};
       botHandledOfferRef.current.clear();
       botBusyActingRef.current.clear();
-      botLastProactiveNegAtRef.current = Date.now() + 12000;
+      botLastProactiveNegAtRef.current = Date.now() - 4000;
     }
   }, [game?.round]);
 
@@ -387,33 +391,63 @@ export const GameScreen: React.FC<GameScreenProps> = ({
           sniffMemo: botSniffMemoRef.current,
         });
 
-        // Proactive negotiation: bot with a known bomb (or feeling playful) invites an available player
+        // Proactive negotiation or cake gift: bots actively swap, bluff & hand off cakes!
+        const knowsBomb = Boolean(decision.knownBombCake);
+        const hasSpareCake = aliveCakes.length >= 2;
         const canProactivelyTrade =
-          timeLeftSec > 18 &&
-          now - botLastProactiveNegAtRef.current > 22000 &&
-          (Boolean(decision.knownBombCake) || Math.random() < 0.08);
+          timeLeftSec > 10 &&
+          now - botLastProactiveNegAtRef.current > (knowsBomb ? 8500 : 12500) &&
+          (knowsBomb ? Math.random() < 0.78 : Math.random() < (hasSpareCake ? 0.42 : 0.28));
 
         if (canProactivelyTrade) {
-          const target = plist.find(
-            (p) =>
-              p.uid !== bot.uid &&
-              !p.isBot &&
-              !busy[p.uid] &&
-              allCakes.some((c) => c.ownerUid === p.uid && !c.exploded && c.bitesLeft > 0),
-          );
+          const availableTargets = plist.filter((p) => p.uid !== bot.uid && !busy[p.uid]);
+          // Prefer human player when available, otherwise trade/give with another bot
+          const humanTargets = availableTargets.filter((p) => !p.isBot);
+          const pool = humanTargets.length > 0 && Math.random() < 0.72 ? humanTargets : availableTargets;
+          const target = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : null;
+
           if (target) {
-            botLastProactiveNegAtRef.current = now;
-            botNextActionRef.current[bot.uid] = now + 4500;
-            botBusyActingRef.current.add(bot.uid);
             const offerCake = decision.knownBombCake ?? aliveCakes[0];
-            const targetCake = allCakes.find(
+            const targetCakes = allCakes.filter(
               (c) => c.ownerUid === target.uid && !c.exploded && c.bitesLeft > 0,
             );
+            const targetCake = targetCakes[0];
+            const shouldGiveInsteadOfSwap =
+              !targetCake || (knowsBomb && (hasSpareCake || Math.random() < 0.32)) || (hasSpareCake && Math.random() < 0.45);
+
+            botLastProactiveNegAtRef.current = now;
+            botNextActionRef.current[bot.uid] = now + 4200;
+            botBusyActingRef.current.add(bot.uid);
+
+            if (target.isBot) {
+              // Instant lively bot-to-bot give or swap right on the 3D table
+              void (async () => {
+                try {
+                  if (shouldGiveInsteadOfSwap) {
+                    await directGiveCake(roomCode, bot.uid, target.uid, offerCake.id, serverNow);
+                  } else if (targetCake) {
+                    await directSwapCakes(
+                      roomCode,
+                      bot.uid,
+                      offerCake.id,
+                      target.uid,
+                      targetCake.id,
+                      serverNow,
+                    );
+                  }
+                } finally {
+                  botBusyActingRef.current.delete(bot.uid);
+                }
+              })();
+              return;
+            }
+
+            // Human target: open real negotiation chat + send bluff/gift or swap offer!
             void (async () => {
               try {
                 const negId = await openNegotiation(roomCode, bot.uid, target.uid, serverNow);
                 botGreetedNegRef.current.add(negId);
-                scheduleBot(700, () => {
+                scheduleBot(600, () => {
                   const curNeg = latestGameRef.current?.negotiations?.[negId];
                   if (!curNeg || curNeg.status !== 'active') return;
                   void sendNegotiationMessage(
@@ -421,12 +455,30 @@ export const GameScreen: React.FC<GameScreenProps> = ({
                     negId,
                     bot.uid,
                     bot.name,
-                    getBotProactiveMessage(Boolean(decision.knownBombCake)),
+                    shouldGiveInsteadOfSwap
+                      ? getBotGiftMessage(knowsBomb)
+                      : getBotProactiveMessage(knowsBomb),
                     Date.now() + latestServerOffsetRef.current,
                   );
                 });
-                if (offerCake && targetCake) {
-                  scheduleBot(1500, () => {
+
+                if (shouldGiveInsteadOfSwap) {
+                  scheduleBot(1450, () => {
+                    const curNeg = latestGameRef.current?.negotiations?.[negId];
+                    if (!curNeg || curNeg.status !== 'active') return;
+                    void giveCakeInNegotiation(
+                      roomCode,
+                      negId,
+                      bot.uid,
+                      bot.name,
+                      target.uid,
+                      target.name,
+                      offerCake.id,
+                      Date.now() + latestServerOffsetRef.current,
+                    );
+                  });
+                } else if (offerCake && targetCake) {
+                  scheduleBot(1350, () => {
                     const curNeg = latestGameRef.current?.negotiations?.[negId];
                     if (!curNeg || curNeg.status !== 'active' || curNeg.offer) return;
                     void proposeSwapOffer(
@@ -667,7 +719,19 @@ export const GameScreen: React.FC<GameScreenProps> = ({
         actorUid: ev.actorUid,
         cakeId: ev.cakeId,
       });
-      showToast(ev.type === 'swap' ? 'Pastalar takas edildi!' : 'Pasta devredildi!', 'info');
+      const targetName = ev.targetUid
+        ? (players.find((p) => p.uid === ev.targetUid)?.name ?? 'Oyuncu')
+        : '';
+      showToast(
+        ev.type === 'swap'
+          ? targetName
+            ? `${actorName} ↔ ${targetName} pasta takas etti!`
+            : 'Pastalar takas edildi!'
+          : targetName
+            ? `${actorName}, ${targetName} adlı oyuncuya pasta verdi!`
+            : 'Pasta devredildi!',
+        'info',
+      );
     } else if (ev.type === 'timeout_resolve') {
       soundFX.playRoundEnd();
       showToast('Süre doldu! Kalan pastalar yenildi.', 'info');
@@ -707,10 +771,13 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const isLowEnd =
+      ((navigator as unknown as { deviceMemory?: number }).deviceMemory ?? 4) <= 3 ||
+      (navigator.hardwareConcurrency ?? 8) <= 4;
     canvas.width = window.innerWidth;
     canvas.height = window.innerHeight;
     const colors = ['#F6C945', '#EF5D66', '#4CAEE8', '#9D6CE0', '#70CB6E', '#FF94B4'];
-    const bits = Array.from({ length: 48 }, (_, i) => ({
+    const bits = Array.from({ length: isLowEnd ? 28 : 48 }, (_, i) => ({
       x: Math.random() * canvas.width,
       y: Math.random() * canvas.height - canvas.height,
       vy: 60 + Math.random() * 110,
@@ -723,8 +790,13 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     }));
 
     let raf = 0;
+    let running = !document.hidden;
     let last = performance.now();
     const loop = (t: number) => {
+      if (!running) {
+        raf = 0;
+        return;
+      }
       const dt = Math.min((t - last) / 1000, 0.05);
       last = t;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -745,8 +817,24 @@ export const GameScreen: React.FC<GameScreenProps> = ({
       }
       raf = requestAnimationFrame(loop);
     };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
+    const onVis = () => {
+      if (document.hidden) {
+        running = false;
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0;
+      } else if (!running) {
+        running = true;
+        last = performance.now();
+        raf = requestAnimationFrame(loop);
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    if (running) raf = requestAnimationFrame(loop);
+    return () => {
+      running = false;
+      if (raf) cancelAnimationFrame(raf);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, [game?.phase]);
 
   // Group live cakes by owner
@@ -829,8 +917,11 @@ export const GameScreen: React.FC<GameScreenProps> = ({
   const canTrade = !controlsLocked && players.length >= 2;
   const canSniff = !controlsLocked && Boolean(selectedCakeId) && myScore >= SNIFF_COST;
 
+  const selectedCake = selectedCakeId ? cakesMap[selectedCakeId] ?? null : null;
+
   const handleBite = useCallback(async () => {
-    if (!canBite || !selectedCakeId) return;
+    if (!canBite || !selectedCakeId || isActingRef.current) return;
+    isActingRef.current = true;
     setIsActing(true);
     try {
       await submitGameAction(
@@ -842,12 +933,14 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     } catch {
       showToast('Hamle gönderilemedi.', 'info');
     } finally {
+      isActingRef.current = false;
       setIsActing(false);
     }
   }, [canBite, selectedCakeId, roomCode, isHost, currentUid, getServerNow, showToast]);
 
   const handleSniff = useCallback(async () => {
-    if (!canSniff || !selectedCakeId) return;
+    if (!canSniff || !selectedCakeId || isActingRef.current) return;
+    isActingRef.current = true;
     setIsActing(true);
     try {
       await submitGameAction(
@@ -859,6 +952,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     } catch {
       showToast('Koklama gönderilemedi.', 'info');
     } finally {
+      isActingRef.current = false;
       setIsActing(false);
     }
   }, [canSniff, selectedCakeId, roomCode, isHost, currentUid, getServerNow, showToast]);
@@ -1051,6 +1145,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
         cakes={cakesMap}
         busyMap={busyMap}
         selectedCakeId={selectedCakeId}
+        round={game?.round ?? 1}
         explosionTrigger={explosionTrigger}
         reactionTrigger={reactionTrigger}
         onSelectCake={(cakeId) => {
@@ -1059,9 +1154,15 @@ export const GameScreen: React.FC<GameScreenProps> = ({
         }}
       />
 
-      {/* Brief explosion screen flash */}
+      {/* Brief fiery explosion screen flash with dark soot rim */}
       {boomFlash && (
-        <div className="pointer-events-none absolute inset-0 z-30 bg-[#FFD480]/55" />
+        <div
+          className="pointer-events-none absolute inset-0 z-30"
+          style={{
+            background:
+              'radial-gradient(circle at 50% 60%, rgba(255,212,110,0.68) 0%, rgba(255,112,24,0.45) 52%, rgba(22,14,10,0.72) 100%)',
+          }}
+        />
       )}
 
       {/* === TOP BAR HUD (solid/rgba surfaces — NO backdrop-filter over WebGL!) === */}
@@ -1251,9 +1352,14 @@ export const GameScreen: React.FC<GameScreenProps> = ({
               }`}
             >
               <span className="pointer-events-none absolute inset-x-2 top-1 h-[36%] rounded-full bg-white/25" />
-              <span className="relative drop-shadow-[0_1px_1px_rgba(12,56,6,0.45)]">
-                Isırık Al
-                <kbd className="ml-1.5 hidden rounded bg-black/20 px-1.5 py-0.5 font-sans text-[10px] font-bold md:inline">
+              <span className="relative flex items-center gap-1.5 drop-shadow-[0_1px_1px_rgba(12,56,6,0.45)]">
+                <span>Isırık Al</span>
+                {selectedCake && !selectedCake.exploded && selectedCake.bitesLeft > 0 && (
+                  <span className="rounded bg-black/20 px-1.5 py-0.5 font-sans text-[11px] leading-none font-extrabold tabular-nums">
+                    {selectedCake.bitesLeft}/{selectedCake.maxBites}
+                  </span>
+                )}
+                <kbd className="hidden rounded bg-black/20 px-1.5 py-0.5 font-sans text-[10px] font-bold md:inline">
                   E
                 </kbd>
               </span>

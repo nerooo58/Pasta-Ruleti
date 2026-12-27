@@ -2,10 +2,24 @@ import * as THREE from 'three';
 import type { PlayerColor } from '../firebase/roomService';
 
 const PLAYER_HEX: Record<PlayerColor, number> = {
-  red: 0xe8516b,
-  blue: 0x4ea0e6,
-  yellow: 0xeeb632,
-  green: 0x49b854,
+  red: 0xe84862,
+  blue: 0x3b96ea,
+  yellow: 0xf0b428,
+  green: 0x3db84f,
+};
+
+const PLAYER_HAIR_HEX: Record<PlayerColor, number> = {
+  red: 0x5c2f1d,
+  blue: 0x2d1e17,
+  yellow: 0x9b642c,
+  green: 0x4b3324,
+};
+
+const PLAYER_SCARF_HEX: Record<PlayerColor, number> = {
+  red: 0xffe2a0,
+  blue: 0xfce7b2,
+  yellow: 0xd94858,
+  green: 0xffd778,
 };
 
 function makeCanvasTexture(
@@ -18,14 +32,16 @@ function makeCanvasTexture(
     srgb?: boolean;
     anisotropy?: number;
     wrap?: THREE.Wrapping;
+    mipmaps?: boolean;
   } = {},
 ): THREE.CanvasTexture {
   const {
     repeatX = 1,
     repeatY = 1,
     srgb = true,
-    anisotropy = 2,
+    anisotropy = 4,
     wrap = THREE.RepeatWrapping,
+    mipmaps = true,
   } = options;
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -39,7 +55,11 @@ function makeCanvasTexture(
   tex.wrapS = wrap;
   tex.wrapT = wrap;
   tex.repeat.set(repeatX, repeatY);
-  tex.anisotropy = Math.max(1, Math.min(4, anisotropy));
+  tex.anisotropy = Math.max(1, Math.min(8, anisotropy));
+  if (!mipmaps) {
+    tex.generateMipmaps = false;
+    tex.minFilter = THREE.LinearFilter;
+  }
   return tex;
 }
 
@@ -48,35 +68,66 @@ export interface SharedAssetBank {
   geometries: THREE.BufferGeometry[];
   materials: THREE.Material[];
   cakeStandGeo: THREE.LatheGeometry;
-  cakePlateTex: THREE.CanvasTexture;
-  contactShadowTex: THREE.CanvasTexture;
-  cakeTopTex: THREE.CanvasTexture;
-  spongeTex: THREE.CanvasTexture;
-  laceDoilyTex: THREE.CanvasTexture;
+  goldTrimRingGeo: THREE.TorusGeometry;
   cakeStandMat: THREE.MeshStandardMaterial;
-  cakePinkMat: THREE.MeshStandardMaterial;
+  goldMat: THREE.MeshStandardMaterial;
+  cakePinkMat: THREE.MeshPhysicalMaterial;
   cakeSpongeMat: THREE.MeshStandardMaterial;
-  cakeIcingMat: THREE.MeshStandardMaterial;
-  berryMat: THREE.MeshStandardMaterial;
+  cakeIcingMat: THREE.MeshPhysicalMaterial;
+  berryMat: THREE.MeshPhysicalMaterial;
   leafMat: THREE.MeshStandardMaterial;
+  chocolateMat: THREE.MeshStandardMaterial;
   fuseMat: THREE.MeshStandardMaterial;
   sparkMat: THREE.MeshBasicMaterial;
+  sparkHaloMat: THREE.MeshBasicMaterial;
   creamRosetteMat: THREE.MeshStandardMaterial;
   shadowDiskMat: THREE.MeshBasicMaterial;
-  doilyMat: THREE.MeshBasicMaterial;
+  doilyMat: THREE.MeshStandardMaterial;
+  crumbMat: THREE.MeshStandardMaterial;
+  sootMat: THREE.MeshStandardMaterial;
   glowRingMat: THREE.MeshBasicMaterial;
-  // Shared low-poly cake sub-geometries (reused across all cakes!)
+  // Shared chef materials & textures
+  jacketTex: THREE.CanvasTexture;
+  apronTex: THREE.CanvasTexture;
+  hatBandTex: THREE.CanvasTexture;
+  chairWoodMat: THREE.MeshStandardMaterial;
+  jacketMat: THREE.MeshStandardMaterial;
+  skinMat: THREE.MeshStandardMaterial;
+  eyeMat: THREE.MeshStandardMaterial;
+  shineMat: THREE.MeshBasicMaterial;
+  blushMat: THREE.MeshBasicMaterial;
+  pearlButtonMat: THREE.MeshStandardMaterial;
+  spoonWoodMat: THREE.MeshStandardMaterial;
+  // Shared centerpiece dome pendant lamp assets
+  lampShadeOuterMat: THREE.MeshStandardMaterial;
+  lampShadeInnerMat: THREE.MeshStandardMaterial;
+  lampCordMat: THREE.MeshStandardMaterial;
+  lampBulbMat: THREE.MeshBasicMaterial;
+  lampConeMat: THREE.MeshBasicMaterial;
+  lampShadeGeo: THREE.LatheGeometry;
+  lampCapGeo: THREE.CylinderGeometry;
+  lampRimGeo: THREE.TorusGeometry;
+  lampCordGeo: THREE.CylinderGeometry;
+  lampBulbGeo: THREE.SphereGeometry;
+  lampConeGeo: THREE.ConeGeometry;
+  // Shared cake geometries
   lowerCakeGeo: THREE.CylinderGeometry;
   midCakeGeo: THREE.CylinderGeometry;
   topIcingGeo: THREE.CylinderGeometry;
-  dripGeo: THREE.SphereGeometry;
-  rosetteGeo: THREE.SphereGeometry;
-  berryGeo: THREE.ConeGeometry;
+  pipingRimGeo: THREE.TorusGeometry;
+  dripGeo: THREE.LatheGeometry;
+  rosetteGeo: THREE.LatheGeometry;
+  berryGeo: THREE.LatheGeometry;
   leafGeo: THREE.ConeGeometry;
-  fuseGeo: THREE.CylinderGeometry;
+  waferGeo: THREE.CylinderGeometry;
+  pearlGeo: THREE.SphereGeometry;
+  grommetGeo: THREE.CylinderGeometry;
+  fuseGeo: THREE.TubeGeometry;
   sparkGeo: THREE.OctahedronGeometry;
+  sparkHaloGeo: THREE.SphereGeometry;
   shadowDiskGeo: THREE.PlaneGeometry;
   doilyGeo: THREE.PlaneGeometry;
+  crumbGeo: THREE.PlaneGeometry;
   glowRingGeo: THREE.TorusGeometry;
   hitProxyGeo: THREE.CylinderGeometry;
   dispose: () => void;
@@ -100,95 +151,141 @@ function createSharedAssetBank(maxAniso: number): SharedAssetBank {
     return m;
   };
 
-  // Soft baked radial contact shadow texture
+  // Soft baked radial contact shadow
   const contactShadowTex = regTex(
     makeCanvasTexture(
       128,
       128,
       (ctx, w, h) => {
         const g = ctx.createRadialGradient(w / 2, h / 2, 6, w / 2, h / 2, w / 2);
-        g.addColorStop(0, 'rgba(62, 32, 14, 0.44)');
-        g.addColorStop(0.55, 'rgba(62, 32, 14, 0.18)');
-        g.addColorStop(1, 'rgba(62, 32, 14, 0)');
+        g.addColorStop(0, 'rgba(12, 6, 4, 0.72)');
+        g.addColorStop(0.55, 'rgba(12, 6, 4, 0.34)');
+        g.addColorStop(1, 'rgba(12, 6, 4, 0)');
         ctx.fillStyle = g;
         ctx.fillRect(0, 0, w, h);
       },
-      { srgb: true, wrap: THREE.ClampToEdgeWrapping },
+      { srgb: true, wrap: THREE.ClampToEdgeWrapping, mipmaps: false },
     ),
   );
 
-  // Scalloped cream lace doily placemat texture under cakes
+  // Smooth gradient light-cone texture for overhead pendant lamps
+  const lightConeTex = regTex(
+    makeCanvasTexture(
+      64,
+      256,
+      (ctx, w, h) => {
+        const g = ctx.createLinearGradient(0, 0, 0, h);
+        g.addColorStop(0, 'rgba(255, 224, 160, 0.32)');
+        g.addColorStop(0.28, 'rgba(255, 212, 136, 0.14)');
+        g.addColorStop(0.75, 'rgba(255, 198, 112, 0.04)');
+        g.addColorStop(1, 'rgba(255, 198, 112, 0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, w, h);
+      },
+      { srgb: true, wrap: THREE.ClampToEdgeWrapping, mipmaps: false },
+    ),
+  );
+
+  // Delicate cream lace doily (lit standard material so it falls into shadow away from lamps!)
   const laceDoilyTex = regTex(
     makeCanvasTexture(
-      256,
-      256,
+      512,
+      512,
       (ctx, w, h) => {
         ctx.clearRect(0, 0, w, h);
         const cx = w / 2;
         const cy = h / 2;
-        // Scalloped outer lace petals
-        ctx.fillStyle = '#FFF9EE';
-        for (let i = 0; i < 20; i++) {
-          const a = (i / 20) * Math.PI * 2;
+        ctx.fillStyle = '#F7EFE0';
+        for (let i = 0; i < 24; i++) {
+          const a = (i / 24) * Math.PI * 2;
           ctx.beginPath();
-          ctx.arc(cx + Math.cos(a) * 102, cy + Math.sin(a) * 102, 18, 0, Math.PI * 2);
+          ctx.arc(cx + Math.cos(a) * 204, cy + Math.sin(a) * 204, 34, 0, Math.PI * 2);
           ctx.fill();
         }
         ctx.beginPath();
-        ctx.arc(cx, cy, 102, 0, Math.PI * 2);
+        ctx.arc(cx, cy, 204, 0, Math.PI * 2);
         ctx.fill();
-        // Delicate eyelet holes
+        // Eyelet lace cutouts
         ctx.globalCompositeOperation = 'destination-out';
-        for (let i = 0; i < 20; i++) {
-          const a = (i / 20) * Math.PI * 2;
+        for (let i = 0; i < 24; i++) {
+          const a = (i / 24) * Math.PI * 2;
           ctx.beginPath();
-          ctx.arc(cx + Math.cos(a) * 98, cy + Math.sin(a) * 98, 5, 0, Math.PI * 2);
+          ctx.arc(cx + Math.cos(a) * 198, cy + Math.sin(a) * 198, 9, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.beginPath();
+          ctx.arc(cx + Math.cos(a + Math.PI / 24) * 168, cy + Math.sin(a + Math.PI / 24) * 168, 5.5, 0, Math.PI * 2);
           ctx.fill();
         }
         ctx.globalCompositeOperation = 'source-over';
-        ctx.strokeStyle = 'rgba(218, 188, 144, 0.55)';
-        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(202, 166, 114, 0.55)';
+        ctx.lineWidth = 4;
         ctx.beginPath();
-        ctx.arc(cx, cy, 80, 0, Math.PI * 2);
+        ctx.arc(cx, cy, 152, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(202, 166, 114, 0.3)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 128, 0, Math.PI * 2);
         ctx.stroke();
       },
       { srgb: true, wrap: THREE.ClampToEdgeWrapping, anisotropy: maxAniso },
     ),
   );
 
-  // Painted glossy strawberry glaze cake top with candy sprinkles
+  // Glossy strawberry mirror-glaze cake top with swirl sheen & sprinkles
   const cakeTopTex = regTex(
     makeCanvasTexture(
-      256,
-      256,
+      512,
+      512,
       (ctx, w, h) => {
-        const g = ctx.createRadialGradient(w * 0.42, h * 0.38, 12, w / 2, h / 2, w / 2);
-        g.addColorStop(0, '#FFB8CC');
-        g.addColorStop(0.65, '#FA8FAE');
-        g.addColorStop(1, '#E86B8F');
+        const cx = w / 2;
+        const cy = h / 2;
+        const g = ctx.createRadialGradient(w * 0.42, h * 0.36, 18, cx, cy, w * 0.52);
+        g.addColorStop(0, '#FFC5D6');
+        g.addColorStop(0.55, '#F983A6');
+        g.addColorStop(1, '#DC587E');
         ctx.fillStyle = g;
         ctx.fillRect(0, 0, w, h);
 
-        // Soft glossy reflection arc
-        ctx.fillStyle = 'rgba(255,255,255,0.22)';
+        // Subtle marbled strawberry glaze swirl
+        ctx.strokeStyle = 'rgba(255, 224, 236, 0.28)';
+        ctx.lineWidth = 14;
         ctx.beginPath();
-        ctx.ellipse(w * 0.44, h * 0.38, 72, 42, -0.35, 0, Math.PI * 2);
-        ctx.fill();
+        for (let t = 0; t < Math.PI * 6; t += 0.1) {
+          const r = t * 11;
+          const x = cx + Math.cos(t) * r;
+          const y = cy + Math.sin(t) * r;
+          if (t === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
 
-        // Cute colorful sprinkles
-        const cols = ['#FFE059', '#5AC2EE', '#7AD472', '#FFFFFF', '#FF5B8A', '#B184F0'];
-        for (let i = 0; i < 34; i++) {
-          const angle = i * 2.39996;
-          const dist = 18 + (i % 7) * 14;
-          const sx = w / 2 + Math.cos(angle) * dist;
-          const sy = h / 2 + Math.sin(angle) * dist;
+        // Micro sugar shimmer speckles
+        for (let i = 0; i < 160; i++) {
+          const a = i * 2.39996;
+          const d = 22 + ((i * 7) % 210);
+          ctx.fillStyle = i % 3 === 0 ? 'rgba(255,255,255,0.55)' : 'rgba(255,235,175,0.38)';
+          ctx.beginPath();
+          ctx.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 1.8 + (i % 2), 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Crisp colorful patisserie sprinkles
+        const cols = ['#FFE059', '#5AC2EE', '#7AD472', '#FFFFFF', '#FF4F81', '#B987F5'];
+        for (let i = 0; i < 52; i++) {
+          const angle = i * 2.39996 + 0.25;
+          const dist = 34 + (i % 9) * 20;
+          const sx = cx + Math.cos(angle) * dist;
+          const sy = cy + Math.sin(angle) * dist;
           ctx.save();
           ctx.translate(sx, sy);
-          ctx.rotate(angle + 0.5);
+          ctx.rotate(angle + 0.6);
           ctx.fillStyle = cols[i % cols.length];
           ctx.beginPath();
-          ctx.roundRect(-7, -2.5, 14, 5, 2.5);
+          ctx.roundRect(-10, -3.5, 20, 7, 3.5);
           ctx.fill();
+          ctx.fillStyle = 'rgba(255,255,255,0.4)';
+          ctx.fillRect(-6, -2.2, 12, 1.8);
           ctx.restore();
         }
       },
@@ -196,84 +293,47 @@ function createSharedAssetBank(maxAniso: number): SharedAssetBank {
     ),
   );
 
-  // Porous golden vanilla sponge texture
-  const spongeTex = regTex(
-    makeCanvasTexture(
-      256,
-      128,
-      (ctx, w, h) => {
-        ctx.fillStyle = '#F7D59C';
-        ctx.fillRect(0, 0, w, h);
-        // Subtle crumb bands
-        ctx.fillStyle = 'rgba(222, 168, 96, 0.25)';
-        ctx.fillRect(0, h * 0.45, w, h * 0.14);
-        // Airy sponge pores
-        for (let i = 0; i < 180; i++) {
-          const x = (i * 53) % w;
-          const y = (i * 29) % h;
-          const r = 1.2 + (i % 3) * 0.9;
-          ctx.fillStyle = i % 2 === 0 ? 'rgba(204, 144, 68, 0.35)' : 'rgba(255, 240, 200, 0.45)';
-          ctx.beginPath();
-          ctx.arc(x, y, r, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        // Creamy seam stripe at bottom
-        ctx.fillStyle = '#FFF5E1';
-        ctx.fillRect(0, h - 18, w, 18);
-      },
-      { repeatX: 2, srgb: true, anisotropy: maxAniso },
-    ),
-  );
-
-  const cakePlateTex = cakeTopTex;
-
-  // Elegant LatheGeometry ceramic cake pedestal
-  const standProfile = [
-    new THREE.Vector2(0.0, 0.0),
-    new THREE.Vector2(0.09, 0.0),
-    new THREE.Vector2(0.088, 0.012),
-    new THREE.Vector2(0.055, 0.022),
-    new THREE.Vector2(0.032, 0.045),
-    new THREE.Vector2(0.03, 0.072),
-    new THREE.Vector2(0.055, 0.082),
-    new THREE.Vector2(0.168, 0.09),
-    new THREE.Vector2(0.175, 0.104),
-    new THREE.Vector2(0.16, 0.108),
-    new THREE.Vector2(0.0, 0.102),
-  ];
-  const cakeStandGeo = regGeo(new THREE.LatheGeometry(standProfile, 20));
-
-  // Painted glossy strawberry frosting side texture for lower cake layer
+  // Fluted buttercream side texture + bump map
   const cakeSideTex = regTex(
     makeCanvasTexture(
+      512,
       256,
-      128,
       (ctx, w, h) => {
         const g = ctx.createLinearGradient(0, 0, 0, h);
-        g.addColorStop(0, '#FFA4BF');
-        g.addColorStop(0.55, '#F382A4');
-        g.addColorStop(1, '#E2698D');
+        g.addColorStop(0, '#FFACC4');
+        g.addColorStop(0.45, '#F27BA0');
+        g.addColorStop(1, '#CE5478');
         ctx.fillStyle = g;
         ctx.fillRect(0, 0, w, h);
 
-        // Cream piping wave across the middle
-        ctx.strokeStyle = 'rgba(255, 248, 236, 0.85)';
-        ctx.lineWidth = 8;
+        // Soft vertical buttercream ribbon ridges
+        const flutes = 24;
+        const fw = w / flutes;
+        for (let i = 0; i < flutes; i++) {
+          const fg = ctx.createLinearGradient(i * fw, 0, (i + 1) * fw, 0);
+          fg.addColorStop(0, 'rgba(130, 30, 62, 0.14)');
+          fg.addColorStop(0.45, 'rgba(255, 232, 240, 0.22)');
+          fg.addColorStop(1, 'rgba(130, 30, 62, 0.12)');
+          ctx.fillStyle = fg;
+          ctx.fillRect(i * fw, 0, fw, h);
+        }
+
+        // Cream piping wave & pearlescent bead border
+        ctx.strokeStyle = 'rgba(255, 248, 234, 0.9)';
+        ctx.lineWidth = 10;
         ctx.beginPath();
         for (let x = 0; x <= w; x += 4) {
-          const y = h * 0.56 + Math.sin((x / w) * Math.PI * 8) * 10;
+          const y = h * 0.56 + Math.sin((x / w) * Math.PI * 10) * 16;
           if (x === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
         ctx.stroke();
 
-        // Delicate glossy speckles
-        for (let i = 0; i < 42; i++) {
-          const x = (i * 47) % w;
-          const y = 14 + ((i * 29) % (h - 28));
-          ctx.fillStyle = i % 3 === 0 ? 'rgba(255,255,255,0.42)' : 'rgba(255,228,110,0.5)';
+        ctx.fillStyle = '#FFF6E6';
+        for (let i = 0; i < 20; i++) {
+          const px = ((i + 0.5) / 20) * w;
           ctx.beginPath();
-          ctx.arc(x, y, 2.2, 0, Math.PI * 2);
+          ctx.arc(px, h - 18, 9, 0, Math.PI * 2);
           ctx.fill();
         }
       },
@@ -281,89 +341,550 @@ function createSharedAssetBank(maxAniso: number): SharedAssetBank {
     ),
   );
 
+  const cakeSideBumpTex = regTex(
+    makeCanvasTexture(
+      256,
+      128,
+      (ctx, w, h) => {
+        ctx.fillStyle = '#707070';
+        ctx.fillRect(0, 0, w, h);
+        const flutes = 24;
+        const fw = w / flutes;
+        for (let i = 0; i < flutes; i++) {
+          const fg = ctx.createLinearGradient(i * fw, 0, (i + 1) * fw, 0);
+          fg.addColorStop(0, '#383838');
+          fg.addColorStop(0.5, '#D8D8D8');
+          fg.addColorStop(1, '#383838');
+          ctx.fillStyle = fg;
+          ctx.fillRect(i * fw, 0, fw, h);
+        }
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        for (let x = 0; x <= w; x += 4) {
+          const y = h * 0.56 + Math.sin((x / w) * Math.PI * 10) * 8;
+          if (x === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      },
+      { repeatX: 2, srgb: false },
+    ),
+  );
+
+  // Tactile layered vanilla sponge + raspberry jam + buttercream filling texture + bump
+  const spongeTex = regTex(
+    makeCanvasTexture(
+      512,
+      256,
+      (ctx, w, h) => {
+        ctx.fillStyle = '#F5CF8E';
+        ctx.fillRect(0, 0, w, h);
+        // Toasted crust shading top/bottom
+        const topShade = ctx.createLinearGradient(0, 0, 0, 48);
+        topShade.addColorStop(0, 'rgba(168, 102, 34, 0.35)');
+        topShade.addColorStop(1, 'rgba(168, 102, 34, 0)');
+        ctx.fillStyle = topShade;
+        ctx.fillRect(0, 0, w, 48);
+
+        // Airy baked sponge pores
+        for (let i = 0; i < 420; i++) {
+          const x = (i * 73) % w;
+          const y = (i * 41) % h;
+          const r = 1.6 + (i % 4) * 1.1;
+          ctx.fillStyle = i % 3 === 0 ? 'rgba(168, 106, 38, 0.42)' : 'rgba(255, 240, 200, 0.4)';
+          ctx.beginPath();
+          ctx.ellipse(x, y, r * 1.25, r * 0.85, (i % 5) * 0.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Cream layer & ruby raspberry jam ribbon right through the middle!
+        ctx.fillStyle = '#FFF5E0';
+        ctx.fillRect(0, h * 0.38, w, h * 0.14);
+        ctx.fillStyle = '#D92E58';
+        ctx.fillRect(0, h * 0.5, w, h * 0.08);
+        ctx.fillStyle = '#FFF2D6';
+        ctx.fillRect(0, h - 22, w, 22);
+      },
+      { repeatX: 2, srgb: true, anisotropy: maxAniso },
+    ),
+  );
+
+  const spongeBumpTex = regTex(
+    makeCanvasTexture(
+      256,
+      128,
+      (ctx, w, h) => {
+        ctx.fillStyle = '#B8B8B8';
+        ctx.fillRect(0, 0, w, h);
+        for (let i = 0; i < 360; i++) {
+          const x = (i * 59) % w;
+          const y = (i * 37) % h;
+          const r = 1.2 + (i % 3) * 0.9;
+          ctx.fillStyle = i % 2 === 0 ? '#404040' : '#707070';
+          ctx.beginPath();
+          ctx.arc(x, y, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#E8E8E8';
+        ctx.fillRect(0, h * 0.38, w, h * 0.14);
+      },
+      { repeatX: 2, srgb: false },
+    ),
+  );
+
+  // Realistic glossy seed-speckled strawberry texture
+  const berryTex = regTex(
+    makeCanvasTexture(
+      256,
+      256,
+      (ctx, w, h) => {
+        const g = ctx.createLinearGradient(0, 0, 0, h);
+        g.addColorStop(0, '#FF4757');
+        g.addColorStop(0.55, '#DC1B34');
+        g.addColorStop(1, '#9E0E24');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, w, h);
+        // Tiny golden-yellow achenes (seeds)
+        for (let row = 0; row < 8; row++) {
+          for (let col = 0; col < 10; col++) {
+            const x = ((col + (row % 2) * 0.5) / 10) * w;
+            const y = 26 + row * 26;
+            ctx.fillStyle = 'rgba(255, 224, 130, 0.86)';
+            ctx.beginPath();
+            ctx.ellipse(x, y, 2.2, 4.2, 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      },
+      { srgb: true, anisotropy: maxAniso },
+    ),
+  );
+
+  // Golden cake crumbs decal revealed after taking bites
+  const crumbTex = regTex(
+    makeCanvasTexture(
+      256,
+      256,
+      (ctx, w, h) => {
+        ctx.clearRect(0, 0, w, h);
+        for (let i = 0; i < 65; i++) {
+          const a = i * 2.39996;
+          const r = 18 + (i % 9) * 10;
+          const x = w / 2 + Math.cos(a) * r;
+          const y = h / 2 + Math.sin(a) * r;
+          ctx.fillStyle = i % 3 === 0 ? '#F994B2' : i % 2 === 0 ? '#E8B86D' : '#FFF4DE';
+          ctx.beginPath();
+          ctx.arc(x, y, 2.5 + (i % 4) * 1.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      },
+      { srgb: true, wrap: THREE.ClampToEdgeWrapping, mipmaps: false },
+    ),
+  );
+
+  // Charred blast soot decal revealed after bomb explodes
+  const sootTex = regTex(
+    makeCanvasTexture(
+      256,
+      256,
+      (ctx, w, h) => {
+        const g = ctx.createRadialGradient(w / 2, h / 2, 12, w / 2, h / 2, w / 2);
+        g.addColorStop(0, 'rgba(24, 18, 16, 0.92)');
+        g.addColorStop(0.55, 'rgba(42, 32, 28, 0.65)');
+        g.addColorStop(0.8, 'rgba(255, 192, 212, 0.3)');
+        g.addColorStop(1, 'rgba(24, 18, 16, 0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, w, h);
+      },
+      { srgb: true, wrap: THREE.ClampToEdgeWrapping, mipmaps: false },
+    ),
+  );
+
+  // Tailored double-breasted chef jacket linen texture
+  const jacketTex = regTex(
+    makeCanvasTexture(
+      256,
+      256,
+      (ctx, w, h) => {
+        ctx.fillStyle = '#FBF7F0';
+        ctx.fillRect(0, 0, w, h);
+        // Subtle woven linen grain
+        ctx.fillStyle = 'rgba(180, 160, 140, 0.08)';
+        for (let y = 0; y < h; y += 4) ctx.fillRect(0, y, w, 1);
+        for (let x = 0; x < w; x += 4) ctx.fillRect(x, 0, 1, h);
+        // Crisp lapel seam center line
+        ctx.strokeStyle = 'rgba(195, 178, 158, 0.55)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(w / 2, 0);
+        ctx.lineTo(w / 2, h);
+        ctx.stroke();
+      },
+      { srgb: true, anisotropy: maxAniso },
+    ),
+  );
+
+  // Woven apron fabric texture with white stitching border & pocket detail
+  const apronTex = regTex(
+    makeCanvasTexture(
+      256,
+      256,
+      (ctx, w, h) => {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.05)';
+        for (let y = 0; y < h; y += 4) ctx.fillRect(0, y, w, 2);
+        for (let x = 0; x < w; x += 6) ctx.fillRect(x, 0, 1, h);
+        // Dashed white tailor stitching around border
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.lineWidth = 5;
+        ctx.setLineDash([12, 8]);
+        ctx.strokeRect(14, 14, w - 28, h - 28);
+        // Front pocket outline
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+        ctx.lineWidth = 4;
+        ctx.setLineDash([8, 6]);
+        ctx.strokeRect(58, 132, w - 116, 86);
+        ctx.setLineDash([]);
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.1)';
+        ctx.fillRect(58, 132, w - 116, 12);
+      },
+      { srgb: true, anisotropy: maxAniso },
+    ),
+  );
+
+  // Pleated satin chef toque headband texture with gold stripe
+  const hatBandTex = regTex(
+    makeCanvasTexture(
+      256,
+      64,
+      (ctx, w, h) => {
+        ctx.fillStyle = '#FCF9F2';
+        ctx.fillRect(0, 0, w, h);
+        for (let x = 0; x < w; x += 12) {
+          ctx.fillStyle = 'rgba(180, 165, 145, 0.16)';
+          ctx.fillRect(x, 0, 2, h);
+        }
+        ctx.fillStyle = '#D6A44C';
+        ctx.fillRect(0, h - 12, w, 6);
+      },
+      { repeatX: 2, srgb: true, anisotropy: maxAniso },
+    ),
+  );
+
+  // Elegant fluted porcelain pedestal cake stand profile
+  const standProfile = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.105, 0.0),
+    new THREE.Vector2(0.102, 0.012),
+    new THREE.Vector2(0.072, 0.022),
+    new THREE.Vector2(0.036, 0.044),
+    new THREE.Vector2(0.048, 0.056), // decorative beaded ring
+    new THREE.Vector2(0.032, 0.068),
+    new THREE.Vector2(0.036, 0.082),
+    new THREE.Vector2(0.07, 0.091),
+    new THREE.Vector2(0.172, 0.096),
+    new THREE.Vector2(0.184, 0.11),
+    new THREE.Vector2(0.166, 0.113),
+    new THREE.Vector2(0.0, 0.105),
+  ];
+  const cakeStandGeo = regGeo(new THREE.LatheGeometry(standProfile, 28));
+  const goldTrimRingGeo = regGeo(new THREE.TorusGeometry(0.18, 0.0055, 8, 32));
+
+  // Teardrop frosting drip profile
+  const dripProfile = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.015, 0.006),
+    new THREE.Vector2(0.019, 0.02),
+    new THREE.Vector2(0.014, 0.04),
+    new THREE.Vector2(0.018, 0.06),
+    new THREE.Vector2(0.0, 0.062),
+  ];
+  const dripGeo = regGeo(new THREE.LatheGeometry(dripProfile, 10));
+
+  // Piped whipped-cream swirl rosette profile
+  const rosetteProfile = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.029, 0.0),
+    new THREE.Vector2(0.027, 0.012),
+    new THREE.Vector2(0.019, 0.022),
+    new THREE.Vector2(0.013, 0.033),
+    new THREE.Vector2(0.004, 0.044),
+    new THREE.Vector2(0.0, 0.048),
+  ];
+  const rosetteGeo = regGeo(new THREE.LatheGeometry(rosetteProfile, 10));
+
+  // Plump sculpted strawberry profile
+  const berryProfile = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.016, 0.003),
+    new THREE.Vector2(0.026, 0.016),
+    new THREE.Vector2(0.024, 0.032),
+    new THREE.Vector2(0.014, 0.048),
+    new THREE.Vector2(0.0, 0.056),
+  ];
+  const berryGeo = regGeo(new THREE.LatheGeometry(berryProfile, 12));
+
+  // Curved braided bomb fuse
+  const fuseCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0.005, 0.026, 0.004),
+    new THREE.Vector3(0.022, 0.052, -0.004),
+    new THREE.Vector3(0.014, 0.078, 0.002),
+  ]);
+  const fuseGeo = regGeo(new THREE.TubeGeometry(fuseCurve, 12, 0.0065, 7, false));
+
+  // Shared PBR Materials
   const cakeStandMat = regMat(
-    new THREE.MeshStandardMaterial({ color: 0xfffdf8, roughness: 0.2, metalness: 0.05 }),
+    new THREE.MeshStandardMaterial({ color: 0xfffaf0, roughness: 0.16, metalness: 0.08 }),
+  );
+  const goldMat = regMat(
+    new THREE.MeshStandardMaterial({ color: 0xdfb154, roughness: 0.22, metalness: 0.9 }),
   );
   const cakePinkMat = regMat(
-    new THREE.MeshStandardMaterial({ map: cakeSideTex, roughness: 0.42, metalness: 0.03 }),
+    new THREE.MeshPhysicalMaterial({
+      map: cakeSideTex,
+      bumpMap: cakeSideBumpTex,
+      bumpScale: 0.008,
+      roughness: 0.36,
+      metalness: 0.02,
+      clearcoat: 0.35,
+      clearcoatRoughness: 0.3,
+    }),
   );
   const cakeSpongeMat = regMat(
-    new THREE.MeshStandardMaterial({ map: spongeTex, roughness: 0.86, metalness: 0.0 }),
+    new THREE.MeshStandardMaterial({
+      map: spongeTex,
+      bumpMap: spongeBumpTex,
+      bumpScale: 0.012,
+      roughness: 0.88,
+      metalness: 0.0,
+    }),
   );
   const cakeIcingMat = regMat(
-    new THREE.MeshStandardMaterial({ map: cakeTopTex, roughness: 0.3, metalness: 0.04 }),
+    new THREE.MeshPhysicalMaterial({
+      map: cakeTopTex,
+      roughness: 0.22,
+      metalness: 0.02,
+      clearcoat: 0.92,
+      clearcoatRoughness: 0.14,
+    }),
   );
   const berryMat = regMat(
-    new THREE.MeshStandardMaterial({ color: 0xdc2633, roughness: 0.32, metalness: 0.03 }),
+    new THREE.MeshPhysicalMaterial({
+      map: berryTex,
+      roughness: 0.28,
+      metalness: 0.02,
+      clearcoat: 0.72,
+      clearcoatRoughness: 0.2,
+    }),
   );
   const leafMat = regMat(
-    new THREE.MeshStandardMaterial({ color: 0x489a32, roughness: 0.72, metalness: 0.0 }),
+    new THREE.MeshStandardMaterial({ color: 0x3b8a28, roughness: 0.65, metalness: 0.0 }),
+  );
+  const chocolateMat = regMat(
+    new THREE.MeshStandardMaterial({ color: 0x4b2a19, roughness: 0.38, metalness: 0.04 }),
   );
   const fuseMat = regMat(
-    new THREE.MeshStandardMaterial({ color: 0xad7a4d, roughness: 0.9, metalness: 0.0 }),
+    new THREE.MeshStandardMaterial({ color: 0x8f6239, roughness: 0.92, metalness: 0.0 }),
   );
-  const sparkMat = regMat(new THREE.MeshBasicMaterial({ color: 0xffe46b }));
+  const sparkMat = regMat(new THREE.MeshBasicMaterial({ color: 0xfff099 }));
+  const sparkHaloMat = regMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xffa834,
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
   const creamRosetteMat = regMat(
-    new THREE.MeshStandardMaterial({ color: 0xfff8ec, roughness: 0.62, metalness: 0.0 }),
+    new THREE.MeshStandardMaterial({ color: 0xfff7ea, roughness: 0.58, metalness: 0.0 }),
   );
   const shadowDiskMat = regMat(
     new THREE.MeshBasicMaterial({ map: contactShadowTex, transparent: true, depthWrite: false }),
   );
   const doilyMat = regMat(
-    new THREE.MeshBasicMaterial({ map: laceDoilyTex, transparent: true, depthWrite: false }),
+    new THREE.MeshStandardMaterial({
+      map: laceDoilyTex,
+      transparent: true,
+      alphaTest: 0.15,
+      roughness: 0.94,
+      metalness: 0.0,
+    }),
+  );
+  const crumbMat = regMat(
+    new THREE.MeshStandardMaterial({
+      map: crumbTex,
+      transparent: true,
+      depthWrite: false,
+      roughness: 0.9,
+    }),
+  );
+  const sootMat = regMat(
+    new THREE.MeshStandardMaterial({
+      map: sootTex,
+      transparent: true,
+      depthWrite: false,
+      roughness: 0.98,
+    }),
   );
   const glowRingMat = regMat(
-    new THREE.MeshBasicMaterial({ color: 0xffd038, transparent: true, opacity: 0.92 }),
+    new THREE.MeshBasicMaterial({ color: 0xffcf45, transparent: true, opacity: 0.9 }),
   );
 
-  // Reusable cake sub-geometries (lightweight segment counts for 2GB RAM smoothness)
-  const lowerCakeGeo = regGeo(new THREE.CylinderGeometry(0.132, 0.134, 0.056, 18));
-  const midCakeGeo = regGeo(new THREE.CylinderGeometry(0.131, 0.131, 0.05, 18));
-  const topIcingGeo = regGeo(new THREE.CylinderGeometry(0.136, 0.133, 0.032, 18));
-  const dripGeo = regGeo(new THREE.SphereGeometry(0.022, 8, 6));
-  const rosetteGeo = regGeo(new THREE.SphereGeometry(0.025, 8, 6));
-  const berryGeo = regGeo(new THREE.ConeGeometry(0.023, 0.048, 7));
-  const leafGeo = regGeo(new THREE.ConeGeometry(0.02, 0.011, 5));
-  const fuseGeo = regGeo(new THREE.CylinderGeometry(0.008, 0.008, 0.072, 6));
-  const sparkGeo = regGeo(new THREE.OctahedronGeometry(0.022, 0));
-  const shadowDiskGeo = regGeo(new THREE.PlaneGeometry(0.42, 0.42));
-  const doilyGeo = regGeo(new THREE.PlaneGeometry(0.46, 0.46));
-  const glowRingGeo = regGeo(new THREE.TorusGeometry(0.21, 0.015, 8, 28));
-  const hitProxyGeo = regGeo(new THREE.CylinderGeometry(0.2, 0.2, 0.36, 10));
+  // Shared chef materials
+  const chairWoodMat = regMat(
+    new THREE.MeshStandardMaterial({ color: 0x6f4326, roughness: 0.56, metalness: 0.04 }),
+  );
+  const jacketMat = regMat(
+    new THREE.MeshStandardMaterial({ map: jacketTex, roughness: 0.78, metalness: 0.0 }),
+  );
+  const skinMat = regMat(
+    new THREE.MeshStandardMaterial({ color: 0xf6cdb0, roughness: 0.62, metalness: 0.0 }),
+  );
+  const eyeMat = regMat(
+    new THREE.MeshStandardMaterial({ color: 0x1e1109, roughness: 0.14, metalness: 0.05 }),
+  );
+  const shineMat = regMat(new THREE.MeshBasicMaterial({ color: 0xffffff }));
+  const blushMat = regMat(
+    new THREE.MeshBasicMaterial({ color: 0xee858d, transparent: true, opacity: 0.62 }),
+  );
+  const pearlButtonMat = regMat(
+    new THREE.MeshStandardMaterial({ color: 0xffe49c, roughness: 0.25, metalness: 0.72 }),
+  );
+  const spoonWoodMat = regMat(
+    new THREE.MeshStandardMaterial({ color: 0xc28b52, roughness: 0.66, metalness: 0.0 }),
+  );
+
+  // Shared grand centerpiece dome pendant lamp assets (SINGLE big lamp centered above the table)
+  const lampShadeProfile = [
+    new THREE.Vector2(0.06, 0.34),
+    new THREE.Vector2(0.14, 0.32),
+    new THREE.Vector2(0.28, 0.25),
+    new THREE.Vector2(0.42, 0.16),
+    new THREE.Vector2(0.54, 0.06),
+    new THREE.Vector2(0.58, 0.0),
+  ];
+  const lampShadeGeo = regGeo(new THREE.LatheGeometry(lampShadeProfile, 32));
+  const lampCapGeo = regGeo(new THREE.CylinderGeometry(0.075, 0.115, 0.12, 18));
+  const lampRimGeo = regGeo(new THREE.TorusGeometry(0.578, 0.017, 10, 36));
+  const lampCordGeo = regGeo(new THREE.CylinderGeometry(0.018, 0.018, 1.32, 8));
+  const lampBulbGeo = regGeo(new THREE.SphereGeometry(0.108, 14, 12));
+  const lampConeGeo = regGeo(new THREE.ConeGeometry(2.55, 2.75, 28, 1, true));
+
+  const lampShadeOuterMat = regMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x241c19,
+      roughness: 0.3,
+      metalness: 0.68,
+      side: THREE.FrontSide,
+    }),
+  );
+  const lampShadeInnerMat = regMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xfff0c8,
+      emissive: 0xffc666,
+      emissiveIntensity: 1.05,
+      roughness: 0.36,
+      side: THREE.BackSide,
+    }),
+  );
+  const lampCordMat = regMat(
+    new THREE.MeshStandardMaterial({ color: 0x1a1310, roughness: 0.88 }),
+  );
+  const lampBulbMat = regMat(new THREE.MeshBasicMaterial({ color: 0xfff4cc }));
+  const lampConeMat = regMat(
+    new THREE.MeshBasicMaterial({
+      map: lightConeTex,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+
+  // Reusable cake sub-geometries
+  const lowerCakeGeo = regGeo(new THREE.CylinderGeometry(0.136, 0.138, 0.062, 24));
+  const midCakeGeo = regGeo(new THREE.CylinderGeometry(0.135, 0.135, 0.052, 24));
+  const topIcingGeo = regGeo(new THREE.CylinderGeometry(0.141, 0.137, 0.032, 24));
+  const pipingRimGeo = regGeo(new THREE.TorusGeometry(0.134, 0.011, 8, 28));
+  const leafGeo = regGeo(new THREE.ConeGeometry(0.016, 0.012, 5));
+  const waferGeo = regGeo(new THREE.CylinderGeometry(0.009, 0.009, 0.072, 8));
+  const pearlGeo = regGeo(new THREE.SphereGeometry(0.0085, 6, 5));
+  const grommetGeo = regGeo(new THREE.CylinderGeometry(0.02, 0.024, 0.018, 12));
+  const sparkGeo = regGeo(new THREE.OctahedronGeometry(0.02, 0));
+  const sparkHaloGeo = regGeo(new THREE.SphereGeometry(0.042, 8, 6));
+  const shadowDiskGeo = regGeo(new THREE.PlaneGeometry(0.46, 0.46));
+  const doilyGeo = regGeo(new THREE.PlaneGeometry(0.48, 0.48));
+  const crumbGeo = regGeo(new THREE.PlaneGeometry(0.32, 0.32));
+  const glowRingGeo = regGeo(new THREE.TorusGeometry(0.215, 0.014, 8, 32));
+  const hitProxyGeo = regGeo(new THREE.CylinderGeometry(0.21, 0.21, 0.38, 12));
 
   return {
     textures,
     geometries,
     materials,
     cakeStandGeo,
-    cakePlateTex,
-    contactShadowTex,
-    cakeTopTex,
-    spongeTex,
-    laceDoilyTex,
+    goldTrimRingGeo,
     cakeStandMat,
+    goldMat,
     cakePinkMat,
     cakeSpongeMat,
     cakeIcingMat,
     berryMat,
     leafMat,
+    chocolateMat,
     fuseMat,
     sparkMat,
+    sparkHaloMat,
     creamRosetteMat,
     shadowDiskMat,
     doilyMat,
+    crumbMat,
+    sootMat,
     glowRingMat,
+    jacketTex,
+    apronTex,
+    hatBandTex,
+    chairWoodMat,
+    jacketMat,
+    skinMat,
+    eyeMat,
+    shineMat,
+    blushMat,
+    pearlButtonMat,
+    spoonWoodMat,
+    lampShadeOuterMat,
+    lampShadeInnerMat,
+    lampCordMat,
+    lampBulbMat,
+    lampConeMat,
+    lampShadeGeo,
+    lampCapGeo,
+    lampRimGeo,
+    lampCordGeo,
+    lampBulbGeo,
+    lampConeGeo,
     lowerCakeGeo,
     midCakeGeo,
     topIcingGeo,
+    pipingRimGeo,
     dripGeo,
     rosetteGeo,
     berryGeo,
     leafGeo,
+    waferGeo,
+    pearlGeo,
+    grommetGeo,
     fuseGeo,
     sparkGeo,
+    sparkHaloGeo,
     shadowDiskGeo,
     doilyGeo,
+    crumbGeo,
     glowRingGeo,
     hitProxyGeo,
     dispose: () => {
@@ -400,14 +921,14 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
     return m;
   };
 
-  // --- Rich Procedural Bakery Textures ---
+  // Rich procedural bakery textures (all lit properly so dark areas look authentic!)
   const tileTex = regTex(
     makeCanvasTexture(
       256,
       256,
       (ctx, w, h) => {
-        const palette = ['#F7D5D2', '#FAEDE0', '#CFE4D9', '#F4C9CE', '#FCF2E7', '#D9E8DF'];
-        ctx.fillStyle = '#E5CEC2';
+        const palette = ['#C7A29C', '#D8C5B4', '#9EB5A9', '#BF969B', '#D4C2B0', '#A7BBAE'];
+        ctx.fillStyle = '#9C8278';
         ctx.fillRect(0, 0, w, h);
         const n = 4;
         const cell = w / n;
@@ -420,11 +941,9 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
             ctx.beginPath();
             ctx.roundRect(x, y, s, s, 6);
             ctx.fill();
-            // Glaze sheen
             const glaze = ctx.createLinearGradient(x, y, x, y + s);
-            glaze.addColorStop(0, 'rgba(255,255,255,0.35)');
-            glaze.addColorStop(0.35, 'rgba(255,255,255,0.06)');
-            glaze.addColorStop(1, 'rgba(130,85,60,0.08)');
+            glaze.addColorStop(0, 'rgba(255,245,235,0.22)');
+            glaze.addColorStop(1, 'rgba(40,22,16,0.2)');
             ctx.fillStyle = glaze;
             ctx.beginPath();
             ctx.roundRect(x, y, s, s, 6);
@@ -458,77 +977,84 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
     ),
   );
 
+  // Rich warm walnut tabletop texture (512x512 for crisp lamp-lit grain!)
   const woodTex = regTex(
     makeCanvasTexture(
-      256,
-      256,
+      512,
+      512,
       (ctx, w, h) => {
-        ctx.fillStyle = '#CA9460';
+        ctx.fillStyle = '#8F5A34';
         ctx.fillRect(0, 0, w, h);
-        // Fine grain lines
         for (let y = 0; y < h; y += 2) {
-          const wave = Math.sin(y * 0.1) * 15 + Math.cos(y * 0.31) * 7;
-          const r = Math.min(255, Math.max(0, 202 + wave));
-          const g = Math.min(255, Math.max(0, 147 + wave * 0.78));
-          const b = Math.min(255, Math.max(0, 96 + wave * 0.56));
+          const wave = Math.sin(y * 0.08) * 18 + Math.cos(y * 0.27) * 9 + Math.sin(y * 0.7) * 4;
+          const r = Math.min(255, Math.max(0, 148 + wave));
+          const g = Math.min(255, Math.max(0, 94 + wave * 0.7));
+          const b = Math.min(255, Math.max(0, 56 + wave * 0.5));
           ctx.fillStyle = `rgb(${r | 0},${g | 0},${b | 0})`;
           ctx.fillRect(0, y, w, 2);
         }
-        // Subtle plank seams
-        ctx.strokeStyle = 'rgba(102, 56, 22, 0.22)';
-        ctx.lineWidth = 2;
-        for (let i = 1; i < 4; i++) {
-          const py = (i * h) / 4;
+        // Plank seams & slight plank tint variation
+        const planks = 5;
+        const ph = h / planks;
+        ctx.strokeStyle = 'rgba(42, 20, 8, 0.42)';
+        ctx.lineWidth = 3;
+        for (let i = 1; i < planks; i++) {
+          ctx.fillStyle = i % 2 === 0 ? 'rgba(255,220,180,0.04)' : 'rgba(20,8,0,0.06)';
+          ctx.fillRect(0, i * ph, w, ph);
           ctx.beginPath();
-          ctx.moveTo(0, py);
-          ctx.lineTo(w, py);
+          ctx.moveTo(0, i * ph);
+          ctx.lineTo(w, i * ph);
           ctx.stroke();
         }
-        // Soft wood knot oval
-        ctx.strokeStyle = 'rgba(110, 62, 26, 0.18)';
-        ctx.lineWidth = 1.5;
+        // Subtle wood knot oval
+        ctx.strokeStyle = 'rgba(62, 30, 12, 0.34)';
+        ctx.lineWidth = 2.5;
         ctx.beginPath();
-        ctx.ellipse(w * 0.62, h * 0.38, 22, 7, 0.08, 0, Math.PI * 2);
+        ctx.ellipse(w * 0.62, h * 0.32, 38, 12, 0.08, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.ellipse(w * 0.62, h * 0.32, 22, 6, 0.08, 0, Math.PI * 2);
         ctx.stroke();
       },
-      { repeatX: 2, repeatY: 2, srgb: true, anisotropy: maxAnisotropy },
+      { repeatX: 1, repeatY: 1, srgb: true, anisotropy: maxAnisotropy },
     ),
   );
 
   const woodBumpTex = regTex(
     makeCanvasTexture(
-      128,
-      128,
+      256,
+      256,
       (ctx, w, h) => {
         ctx.fillStyle = '#808080';
         ctx.fillRect(0, 0, w, h);
         for (let y = 0; y < h; y += 2) {
-          const v = 128 + Math.sin(y * 0.19) * 26 + Math.cos(y * 0.52) * 14;
+          const v = 128 + Math.sin(y * 0.14) * 28 + Math.cos(y * 0.46) * 16;
           const c = Math.max(0, Math.min(255, v | 0));
           ctx.fillStyle = `rgb(${c},${c},${c})`;
           ctx.fillRect(0, y, w, 2);
         }
-        ctx.strokeStyle = '#303030';
-        ctx.lineWidth = 2;
-        for (let i = 1; i < 4; i++) {
+        ctx.strokeStyle = '#252525';
+        ctx.lineWidth = 3;
+        for (let i = 1; i < 5; i++) {
           ctx.beginPath();
-          ctx.moveTo(0, (i * h) / 4);
-          ctx.lineTo(w, (i * h) / 4);
+          ctx.moveTo(0, (i * h) / 5);
+          ctx.lineTo(w, (i * h) / 5);
           ctx.stroke();
         }
       },
-      { repeatX: 2, repeatY: 2, srgb: false },
+      { repeatX: 1, repeatY: 1, srgb: false },
     ),
   );
 
   const tableRunnerTex = regTex(
     makeCanvasTexture(
+      512,
       256,
-      128,
       (ctx, w, h) => {
-        ctx.fillStyle = '#FFF7EA';
+        ctx.fillStyle = '#F5E7D0';
         ctx.fillRect(0, 0, w, h);
-        ctx.fillStyle = 'rgba(240, 148, 168, 0.36)';
+        // Classic bakery gingham weave
+        ctx.fillStyle = 'rgba(218, 108, 132, 0.36)';
         const cell = 32;
         for (let r = 0; r < h / cell; r++) {
           for (let c = 0; c < w / cell; c++) {
@@ -537,17 +1063,15 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
             }
           }
         }
-        ctx.strokeStyle = 'rgba(205, 130, 145, 0.16)';
-        ctx.lineWidth = 2;
-        for (let x = 0; x < w; x += 16) {
-          ctx.beginPath();
-          ctx.moveTo(x, 0);
-          ctx.lineTo(x, h);
-          ctx.stroke();
-        }
-        ctx.fillStyle = '#E6B769';
-        ctx.fillRect(0, 0, w, 6);
-        ctx.fillRect(0, h - 6, w, 6);
+        ctx.fillStyle = 'rgba(255,255,255,0.08)';
+        for (let x = 0; x < w; x += 6) ctx.fillRect(x, 0, 2, h);
+        // Gold embroidered borders
+        ctx.fillStyle = '#D6A44C';
+        ctx.fillRect(0, 0, w, 12);
+        ctx.fillRect(0, h - 12, w, 12);
+        ctx.fillStyle = '#8F5B2B';
+        ctx.fillRect(0, 12, w, 3);
+        ctx.fillRect(0, h - 15, w, 3);
       },
       { repeatX: 3, repeatY: 1, srgb: true, anisotropy: maxAnisotropy },
     ),
@@ -559,14 +1083,14 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
       128,
       (ctx, w, h) => {
         ctx.clearRect(0, 0, w, h);
-        ctx.strokeStyle = '#9E6D44';
+        ctx.strokeStyle = '#6B482C';
         ctx.lineWidth = 4;
         ctx.beginPath();
         ctx.moveTo(0, 16);
         ctx.quadraticCurveTo(w / 2, 54, w, 16);
         ctx.stroke();
 
-        const colors = ['#F48AA6', '#FFD966', '#7CC6E8', '#9CD996', '#FFF5E1', '#C8A5E8'];
+        const colors = ['#D46A84', '#D9AE4E', '#5FA2C4', '#72AA70', '#E5D3B8', '#9D7FB8'];
         const count = 9;
         for (let i = 0; i < count; i++) {
           const t = (i + 0.5) / count;
@@ -579,9 +1103,6 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
           ctx.lineTo(x, yTop + 56);
           ctx.closePath();
           ctx.fill();
-          ctx.strokeStyle = 'rgba(255,255,255,0.55)';
-          ctx.lineWidth = 2;
-          ctx.stroke();
         }
       },
       { srgb: true, wrap: THREE.ClampToEdgeWrapping, anisotropy: maxAnisotropy },
@@ -600,16 +1121,16 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
           g.addColorStop(1, c2);
           ctx.fillStyle = g;
           ctx.fillRect(tx, ty, half, half);
-          ctx.strokeStyle = 'rgba(128, 86, 52, 0.22)';
+          ctx.strokeStyle = 'rgba(42, 26, 16, 0.32)';
           ctx.lineWidth = 4;
           ctx.strokeRect(tx + 2, ty + 2, half - 4, half - 4);
         };
-        drawTile(0, 0, '#E2C4A6', '#D4B08E');
-        drawTile(half, 0, '#F5E7D6', '#EAD5BE');
-        drawTile(0, half, '#F5E7D6', '#EAD5BE');
-        drawTile(half, half, '#E2C4A6', '#D4B08E');
+        drawTile(0, 0, '#9A785B', '#846247');
+        drawTile(half, 0, '#C7B099', '#B39B83');
+        drawTile(0, half, '#C7B099', '#B39B83');
+        drawTile(half, half, '#9A785B', '#846247');
 
-        ctx.fillStyle = '#C9956C';
+        ctx.fillStyle = '#6E4A30';
         ctx.beginPath();
         ctx.moveTo(half, half - 14);
         ctx.lineTo(half + 14, half);
@@ -628,16 +1149,15 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
       256,
       (ctx, w, h) => {
         const g = ctx.createLinearGradient(0, 0, 0, h);
-        g.addColorStop(0, '#E5AE9C');
-        g.addColorStop(0.5, '#F4C9BA');
-        g.addColorStop(1, '#EBB8A6');
+        g.addColorStop(0, '#5E4036');
+        g.addColorStop(0.5, '#7E5548');
+        g.addColorStop(1, '#583B32');
         ctx.fillStyle = g;
         ctx.fillRect(0, 0, w, h);
-        // Very subtle warm plaster texture speckles
         for (let i = 0; i < 420; i++) {
           const x = (i * 79) % w;
           const y = (i * 41) % h;
-          ctx.fillStyle = i % 2 === 0 ? 'rgba(255,245,235,0.08)' : 'rgba(180,110,90,0.05)';
+          ctx.fillStyle = i % 2 === 0 ? 'rgba(255,225,205,0.05)' : 'rgba(20,10,8,0.1)';
           ctx.fillRect(x, y, 3, 2);
         }
       },
@@ -645,35 +1165,42 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
     ),
   );
 
-  const windowOutdoorTex = regTex(
+  // Cozy moonlit starry night outside window (matches the moody lamp-lit room!)
+  const windowNightTex = regTex(
     makeCanvasTexture(
       256,
       256,
       (ctx, w, h) => {
         const sky = ctx.createLinearGradient(0, 0, 0, h);
-        sky.addColorStop(0, '#BFE6FA');
-        sky.addColorStop(0.65, '#FFF5DC');
-        sky.addColorStop(1, '#CDE7B0');
+        sky.addColorStop(0, '#0B1328');
+        sky.addColorStop(0.6, '#1B2848');
+        sky.addColorStop(1, '#2B364C');
         ctx.fillStyle = sky;
         ctx.fillRect(0, 0, w, h);
-        // Warm sun glow
-        const sun = ctx.createRadialGradient(w * 0.72, h * 0.25, 10, w * 0.72, h * 0.25, 95);
-        sun.addColorStop(0, 'rgba(255,253,230,0.95)');
-        sun.addColorStop(1, 'rgba(255,240,190,0)');
-        ctx.fillStyle = sun;
+        // Soft moon glow
+        const moonGlow = ctx.createRadialGradient(w * 0.72, h * 0.28, 12, w * 0.72, h * 0.28, 86);
+        moonGlow.addColorStop(0, 'rgba(235, 240, 255, 0.42)');
+        moonGlow.addColorStop(1, 'rgba(130, 160, 220, 0)');
+        ctx.fillStyle = moonGlow;
         ctx.fillRect(0, 0, w, h);
-        // Soft fluffy clouds
-        ctx.fillStyle = 'rgba(255,255,255,0.85)';
+        ctx.fillStyle = '#EEF3FF';
         ctx.beginPath();
-        ctx.arc(70, 92, 26, 0, Math.PI * 2);
-        ctx.arc(98, 86, 32, 0, Math.PI * 2);
-        ctx.arc(128, 96, 22, 0, Math.PI * 2);
+        ctx.arc(w * 0.72, h * 0.28, 22, 0, Math.PI * 2);
         ctx.fill();
-        // Distant sunlit greenery hills
-        ctx.fillStyle = '#9ECA8A';
+        // Distant stars
+        ctx.fillStyle = 'rgba(255, 252, 232, 0.85)';
+        for (let i = 0; i < 24; i++) {
+          const sx = (i * 53) % w;
+          const sy = (i * 31) % (h * 0.65);
+          ctx.beginPath();
+          ctx.arc(sx, sy, (i % 3) * 0.7 + 0.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // Dark distant hills
+        ctx.fillStyle = '#0D1422';
         ctx.beginPath();
-        ctx.arc(55, 250, 88, Math.PI, 0);
-        ctx.arc(195, 255, 98, Math.PI, 0);
+        ctx.arc(55, 252, 88, Math.PI, 0);
+        ctx.arc(195, 256, 98, Math.PI, 0);
         ctx.fill();
       },
       { srgb: true, wrap: THREE.ClampToEdgeWrapping },
@@ -687,23 +1214,21 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
       (ctx, w, h) => {
         const cx = w / 2;
         const cy = h / 2;
-        ctx.fillStyle = '#FFF9EE';
+        ctx.fillStyle = '#EADCC4';
         ctx.beginPath();
         ctx.arc(cx, cy, 58, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = '#C9964E';
+        ctx.strokeStyle = '#9E7334';
         ctx.lineWidth = 8;
         ctx.stroke();
-        // Hour dots
-        ctx.fillStyle = '#734224';
+        ctx.fillStyle = '#4A2B16';
         for (let i = 0; i < 12; i++) {
           const a = (i / 12) * Math.PI * 2;
           ctx.beginPath();
           ctx.arc(cx + Math.cos(a) * 42, cy + Math.sin(a) * 42, i % 3 === 0 ? 4 : 2.2, 0, Math.PI * 2);
           ctx.fill();
         }
-        // Clock hands
-        ctx.strokeStyle = '#5B3118';
+        ctx.strokeStyle = '#3B1F0F';
         ctx.lineCap = 'round';
         ctx.lineWidth = 5;
         ctx.beginPath();
@@ -715,7 +1240,7 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
         ctx.moveTo(cx, cy);
         ctx.lineTo(cx + 22, cy - 26);
         ctx.stroke();
-        ctx.fillStyle = '#D9536F';
+        ctx.fillStyle = '#B83C55';
         ctx.beginPath();
         ctx.arc(cx, cy, 5, 0, Math.PI * 2);
         ctx.fill();
@@ -729,20 +1254,20 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
       256,
       160,
       (ctx, w, h) => {
-        ctx.fillStyle = '#4A5B56';
+        ctx.fillStyle = '#2B3532';
         ctx.fillRect(0, 0, w, h);
-        ctx.strokeStyle = 'rgba(255,250,238,0.35)';
+        ctx.strokeStyle = 'rgba(240,228,204,0.32)';
         ctx.lineWidth = 3;
         ctx.strokeRect(12, 12, w - 24, h - 24);
-        ctx.fillStyle = '#FFF8E8';
+        ctx.fillStyle = '#F2E5CE';
         ctx.textAlign = 'center';
         ctx.font = '700 30px "Fredoka", system-ui, sans-serif';
         ctx.fillText('PASTA', w / 2, 62);
-        ctx.fillStyle = '#FFB3C6';
+        ctx.fillStyle = '#E89AB0';
         ctx.fillText('RULETİ', w / 2, 100);
-        ctx.fillStyle = 'rgba(255,248,232,0.75)';
+        ctx.fillStyle = 'rgba(242,229,206,0.7)';
         ctx.font = '600 15px "Nunito", system-ui, sans-serif';
-        ctx.fillText('Taze & Sürprizli!', w / 2, 130);
+        ctx.fillText('Gece Fırını', w / 2, 130);
       },
       { srgb: true, wrap: THREE.ClampToEdgeWrapping },
     ),
@@ -753,12 +1278,12 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
       128,
       96,
       (ctx, w, h) => {
-        ctx.fillStyle = '#FAF0DC';
+        ctx.fillStyle = '#E5D5BC';
         ctx.fillRect(0, 0, w, h);
-        ctx.strokeStyle = '#B8895C';
+        ctx.strokeStyle = '#8A6039';
         ctx.lineWidth = 5;
         ctx.strokeRect(6, 6, w - 12, h - 12);
-        ctx.fillStyle = '#85562E';
+        ctx.fillStyle = '#5B3A1E';
         ctx.font = '700 36px "Fredoka", system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -768,7 +1293,7 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
     ),
   );
 
-  // Shared kitchen materials
+  // Shared lit kitchen materials
   const peachWallMat = regMat(
     new THREE.MeshStandardMaterial({ map: wallPlasterTex, roughness: 0.94, metalness: 0.0 }),
   );
@@ -777,67 +1302,47 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
       map: tileTex,
       bumpMap: tileBumpTex,
       bumpScale: 0.015,
-      roughness: 0.28,
-      metalness: 0.03,
+      roughness: 0.3,
+      metalness: 0.04,
     }),
   );
   const woodMat = regMat(
     new THREE.MeshStandardMaterial({
       map: woodTex,
       bumpMap: woodBumpTex,
-      bumpScale: 0.012,
-      roughness: 0.46,
+      bumpScale: 0.014,
+      roughness: 0.42,
       metalness: 0.04,
     }),
   );
   const darkWoodMat = regMat(
-    new THREE.MeshStandardMaterial({ color: 0x865031, roughness: 0.58, metalness: 0.04 }),
+    new THREE.MeshStandardMaterial({ color: 0x4b2c1a, roughness: 0.56, metalness: 0.05 }),
   );
   const cabinetMat = regMat(
-    new THREE.MeshStandardMaterial({ color: 0x8db2a6, roughness: 0.65, metalness: 0.02 }),
+    new THREE.MeshStandardMaterial({ color: 0x56736a, roughness: 0.68, metalness: 0.02 }),
   );
   const ceilingMat = regMat(
-    new THREE.MeshStandardMaterial({ color: 0xf7e8d6, roughness: 0.95, metalness: 0.0 }),
+    new THREE.MeshStandardMaterial({ color: 0x3b2820, roughness: 0.96, metalness: 0.0 }),
   );
   const floorMat = regMat(
-    new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.62, metalness: 0.03 }),
+    new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.64, metalness: 0.03 }),
   );
   const brassMat = regMat(
-    new THREE.MeshStandardMaterial({ color: 0xcfa050, roughness: 0.24, metalness: 0.88 }),
+    new THREE.MeshStandardMaterial({ color: 0xc99642, roughness: 0.24, metalness: 0.9 }),
   );
   const steelMat = regMat(
-    new THREE.MeshStandardMaterial({ color: 0xcbd2d8, roughness: 0.22, metalness: 0.9 }),
+    new THREE.MeshStandardMaterial({ color: 0xb5bcc4, roughness: 0.22, metalness: 0.9 }),
   );
   const ceramicMat = regMat(
-    new THREE.MeshStandardMaterial({ color: 0xfff8ef, roughness: 0.22, metalness: 0.03 }),
+    new THREE.MeshStandardMaterial({ color: 0xe6dac8, roughness: 0.24, metalness: 0.04 }),
   );
-  const lampShadeMat = regMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xf8e7c5,
-      roughness: 0.42,
-      metalness: 0.04,
-      emissive: 0xffe4a8,
-      emissiveIntensity: 0.28,
-      side: THREE.DoubleSide,
-    }),
-  );
-  const lampConeMat = regMat(
-    new THREE.MeshBasicMaterial({
-      color: 0xfff0c4,
-      transparent: true,
-      opacity: 0.08,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    }),
-  );
-  const bulbMat = regMat(new THREE.MeshBasicMaterial({ color: 0xfff7d4 }));
   const glassMat = regMat(
     new THREE.MeshStandardMaterial({
-      color: 0xffffff,
+      color: 0xdce6f0,
       roughness: 0.14,
-      metalness: 0.05,
+      metalness: 0.08,
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.32,
       depthWrite: false,
     }),
   );
@@ -854,16 +1359,15 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
   floor.receiveShadow = true;
   group.add(floor);
 
-  // Soft baked shadow under the central table
   const tableShadow = new THREE.Mesh(
-    regGeo(new THREE.PlaneGeometry(3.4, 3.4)),
+    regGeo(new THREE.PlaneGeometry(3.6, 3.6)),
     assets.shadowDiskMat,
   );
   tableShadow.rotation.x = -Math.PI / 2;
   tableShadow.position.y = 0.008;
   group.add(tableShadow);
 
-  // Ceiling + beams
+  // Ceiling + dark timber beams
   const ceiling = new THREE.Mesh(regGeo(new THREE.PlaneGeometry(W, D)), ceilingMat);
   ceiling.rotation.x = Math.PI / 2;
   ceiling.position.y = H;
@@ -893,6 +1397,7 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
 
     const splash = new THREE.Mesh(splashGeo, tileMat);
     splash.position.set(0, 1.48, 0.01);
+    splash.receiveShadow = true;
     wg.add(splash);
 
     const crown = new THREE.Mesh(crownGeo, darkWoodMat);
@@ -910,13 +1415,18 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
   addWall(-halfW, 0, Math.PI / 2);
   addWall(halfW, 0, -Math.PI / 2);
 
-  // Sunlit Left Window with painted sky/garden view
+  // Moonlit Night Window on Left Wall (faint cool night sky glow, NOT blinding!)
   const windowFrame = new THREE.Group();
   windowFrame.position.set(-halfW + 0.04, 1.98, 0);
   windowFrame.rotation.y = Math.PI / 2;
   const winGlass = new THREE.Mesh(
     regGeo(new THREE.PlaneGeometry(1.74, 1.32)),
-    regMat(new THREE.MeshBasicMaterial({ map: windowOutdoorTex })),
+    regMat(
+      new THREE.MeshBasicMaterial({
+        map: windowNightTex,
+        color: 0xaab8d8,
+      }),
+    ),
   );
   windowFrame.add(winGlass);
   const fH = regGeo(new THREE.BoxGeometry(1.9, 0.1, 0.08));
@@ -936,42 +1446,43 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
   windowFrame.add(fTop, fBot, fL, fR, fMidH, fMidV);
   group.add(windowFrame);
 
-  // Cute vintage bakery wall clock on back wall center
+  // Vintage bakery wall clock (LIT standard material so it dims naturally in darkness!)
   const clock = new THREE.Mesh(
     regGeo(new THREE.CircleGeometry(0.32, 24)),
-    regMat(new THREE.MeshBasicMaterial({ map: clockFaceTex })),
+    regMat(new THREE.MeshStandardMaterial({ map: clockFaceTex, roughness: 0.72 })),
   );
   clock.position.set(0, 2.72, -halfD + 0.03);
   group.add(clock);
 
-  // Festive pastel bunting flags draped along back wall top
+  // Festive bunting flags (LIT standard material)
   const bunting = new THREE.Mesh(
     regGeo(new THREE.PlaneGeometry(5.2, 0.72)),
     regMat(
-      new THREE.MeshBasicMaterial({
+      new THREE.MeshStandardMaterial({
         map: buntingTex,
         transparent: true,
-        depthWrite: false,
+        alphaTest: 0.1,
+        roughness: 0.9,
       }),
     ),
   );
   bunting.position.set(0, 3.22, -halfD + 0.04);
   group.add(bunting);
 
-  // Decorative wooden-framed Pasta Ruleti chalkboard on right wall
+  // Wooden-framed Pasta Ruleti chalkboard (LIT standard material)
   const boardGroup = new THREE.Group();
   boardGroup.position.set(halfW - 0.04, 2.68, 0);
   boardGroup.rotation.y = -Math.PI / 2;
   const boardFrame = new THREE.Mesh(regGeo(new THREE.BoxGeometry(1.48, 0.94, 0.06)), darkWoodMat);
   const boardFace = new THREE.Mesh(
     regGeo(new THREE.PlaneGeometry(1.36, 0.82)),
-    regMat(new THREE.MeshBasicMaterial({ map: menuBoardTex })),
+    regMat(new THREE.MeshStandardMaterial({ map: menuBoardTex, roughness: 0.86 })),
   );
   boardFace.position.z = 0.032;
   boardGroup.add(boardFrame, boardFace);
   group.add(boardGroup);
 
-  // Surrounding Countertops + Mint Cabinets + Brass Knobs
+  // Surrounding Countertops + Cabinets + Brass Knobs
   const counterHeight = 0.9;
   const counterDepth = 0.78;
   const knobGeo = regGeo(new THREE.SphereGeometry(0.028, 8, 8));
@@ -1038,7 +1549,7 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
   addShelf(2.4, halfW - 0.16, 2.02, 0, -Math.PI / 2);
   addShelf(2.4, 0, 2.22, halfD - 0.16, Math.PI);
 
-  // Shared props geometries
+  // Props
   const pinBodyGeo = regGeo(new THREE.CylinderGeometry(0.042, 0.042, 0.36, 10));
   const pinHandleGeo = regGeo(new THREE.CylinderGeometry(0.018, 0.022, 0.11, 8));
   const potBodyGeo = regGeo(new THREE.CylinderGeometry(0.16, 0.145, 0.17, 14));
@@ -1047,17 +1558,17 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
   const potKnobGeo = regGeo(new THREE.SphereGeometry(0.028, 8, 8));
   const potEarGeo = regGeo(new THREE.BoxGeometry(0.06, 0.02, 0.05));
   const panMat = regMat(
-    new THREE.MeshStandardMaterial({ color: 0x3b3d42, roughness: 0.4, metalness: 0.78 }),
+    new THREE.MeshStandardMaterial({ color: 0x35373b, roughness: 0.38, metalness: 0.8 }),
   );
-  const bagMat = regMat(new THREE.MeshStandardMaterial({ color: 0xdfc197, roughness: 0.94 }));
+  const bagMat = regMat(new THREE.MeshStandardMaterial({ color: 0xc2a37a, roughness: 0.94 }));
   const bagLabelMat = regMat(
     new THREE.MeshStandardMaterial({ map: flourLabelTex, roughness: 0.88 }),
   );
-  const crockMat = regMat(new THREE.MeshStandardMaterial({ color: 0xf1b9c1, roughness: 0.3 }));
-  const appleRedMat = regMat(new THREE.MeshStandardMaterial({ color: 0xd8363c, roughness: 0.35 }));
-  const appleGreenMat = regMat(new THREE.MeshStandardMaterial({ color: 0x62b04b, roughness: 0.38 }));
-  const lemonMat = regMat(new THREE.MeshStandardMaterial({ color: 0xf6d442, roughness: 0.45 }));
-  const tomatoMat = regMat(new THREE.MeshStandardMaterial({ color: 0xe33a2e, roughness: 0.32 }));
+  const crockMat = regMat(new THREE.MeshStandardMaterial({ color: 0xd9a0a8, roughness: 0.34 }));
+  const appleRedMat = regMat(new THREE.MeshStandardMaterial({ color: 0xb82e34, roughness: 0.34 }));
+  const appleGreenMat = regMat(new THREE.MeshStandardMaterial({ color: 0x549841, roughness: 0.38 }));
+  const lemonMat = regMat(new THREE.MeshStandardMaterial({ color: 0xdab93a, roughness: 0.44 }));
+  const tomatoMat = regMat(new THREE.MeshStandardMaterial({ color: 0xc73328, roughness: 0.32 }));
 
   const addRollingPin = (px: number, py: number, pz: number, rotY: number) => {
     const pg = new THREE.Group();
@@ -1232,16 +1743,13 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
 
   const addFruitBowl = (px: number, py: number, pz: number, variant: 'fruit' | 'veggie') => {
     const bg = new THREE.Group();
-    const bowl = new THREE.Mesh(bowlGeo, ceramicMat);
-    bg.add(bowl);
-
+    bg.add(new THREE.Mesh(bowlGeo, ceramicMat));
     const addItem = (x: number, y: number, z: number, mat: THREE.Material, sx = 1, sy = 1) => {
       const m = new THREE.Mesh(fruitSphereGeo, mat);
       m.position.set(x, y, z);
       m.scale.set(sx, sy, 1);
       bg.add(m);
     };
-
     if (variant === 'fruit') {
       addItem(-0.07, 0.115, 0.03, appleRedMat);
       addItem(0.07, 0.11, -0.02, appleGreenMat);
@@ -1250,45 +1758,36 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
       banana.position.set(-0.01, 0.14, -0.04);
       banana.rotation.set(Math.PI * 0.45, 0.8, 0.2);
       bg.add(banana);
-      const berry = new THREE.Mesh(assets.berryGeo, assets.berryMat);
-      berry.rotation.x = Math.PI;
-      berry.position.set(0.08, 0.14, 0.07);
-      bg.add(berry);
     } else {
       addItem(-0.08, 0.11, 0.02, tomatoMat);
       addItem(0.06, 0.11, 0.05, tomatoMat);
       addItem(0.02, 0.12, -0.06, tomatoMat);
       addItem(-0.02, 0.15, 0.02, lemonMat, 1.22, 0.88);
     }
-
     bg.position.set(px, py, pz);
     group.add(bg);
   };
 
-  // Place props cleanly flush on counters & shelves
   const cy = counterHeight;
   const sy = 2.2475;
 
-  // Back counter
   addFlourBag(-2.95, cy, -halfD + 0.34, 0.18);
   addRollingPin(-2.1, cy, -halfD + 0.42, 0.12);
   addPot(-1.15, cy, -halfD + 0.38);
   addFruitBowl(0, cy, -halfD + 0.38, 'fruit');
   addTeapot(0.75, cy, -halfD + 0.38, -0.35);
   addFryingPan(1.38, cy, -halfD + 0.42, -0.42);
-  addJar(2.12, cy, -halfD + 0.32, 0xfaf0de, 0.28);
-  addJar(2.38, cy, -halfD + 0.35, 0xf2b9c1, 0.22);
+  addJar(2.12, cy, -halfD + 0.32, 0xeadcc6, 0.28);
+  addJar(2.38, cy, -halfD + 0.35, 0xdfb0b8, 0.22);
   addWhiskInJar(2.9, cy, -halfD + 0.35);
 
-  // Back shelves
   addFlourBag(-2.35, sy, -halfD + 0.16, 0.1);
-  addJar(-1.82, sy, -halfD + 0.16, 0xfaf2e4, 0.24);
+  addJar(-1.82, sy, -halfD + 0.16, 0xe8ddc8, 0.24);
   addRollingPin(-1.12, sy, -halfD + 0.16, 0.06);
-  addJar(1.3, sy, -halfD + 0.16, 0xf5d7a8, 0.26);
-  addJar(1.62, sy, -halfD + 0.16, 0xd8a87e, 0.22);
+  addJar(1.3, sy, -halfD + 0.16, 0xdfbf94, 0.26);
+  addJar(1.62, sy, -halfD + 0.16, 0xc2956d, 0.22);
   addFruitBowl(2.28, sy, -halfD + 0.16, 'veggie');
 
-  // Left & Right counters
   addPot(-halfW + 0.38, cy, -1.7);
   addFruitBowl(-halfW + 0.4, cy, 0.95, 'veggie');
   addRollingPin(-halfW + 0.42, cy, 1.85, Math.PI / 2 - 0.1);
@@ -1298,65 +1797,30 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
   addFruitBowl(halfW - 0.4, cy, 0.85, 'fruit');
   addFlourBag(halfW - 0.34, cy, 1.9, -Math.PI / 2 + 0.15);
 
-  // Right shelf
-  addJar(halfW - 0.16, 2.0475, -0.75, 0xfaf0e2, 0.25);
-  addJar(halfW - 0.16, 2.0475, -0.4, 0xf2ccd0, 0.22);
+  addJar(halfW - 0.16, 2.0475, -0.75, 0xeadcc6, 0.25);
+  addJar(halfW - 0.16, 2.0475, -0.4, 0xdcb9bd, 0.22);
   addRollingPin(halfW - 0.16, 2.0475, 0.45, Math.PI / 2);
 
-  // Front counter
   addFruitBowl(-1.5, cy, halfD - 0.38, 'fruit');
   addTeapot(-0.55, cy, halfD - 0.38, Math.PI - 0.3);
   addPot(0.9, cy, halfD - 0.38);
-  addJar(1.75, cy, halfD - 0.32, 0xebd3ad, 0.24);
+  addJar(1.75, cy, halfD - 0.32, 0xd5be9b, 0.24);
   addFlourBag(0.1, sy, halfD - 0.16, Math.PI);
 
-  // 4 LatheGeometry Hanging Pendant Dome Lamps + Soft Glow Cones (zero extra PointLights!)
-  const shadeProfile = [
-    new THREE.Vector2(0.055, 0.24),
-    new THREE.Vector2(0.11, 0.21),
-    new THREE.Vector2(0.22, 0.12),
-    new THREE.Vector2(0.29, 0.0),
-  ];
-  const shadeGeo = regGeo(new THREE.LatheGeometry(shadeProfile, 18));
-  const cordGeo = regGeo(new THREE.CylinderGeometry(0.012, 0.012, 1.0, 6));
-  const bulbGeo = regGeo(new THREE.SphereGeometry(0.085, 10, 8));
-  const coneGeo = regGeo(new THREE.ConeGeometry(1.15, 2.1, 16, 1, true));
-  const capGeo = regGeo(new THREE.CylinderGeometry(0.06, 0.08, 0.06, 10));
-
-  const lampCoords: [number, number][] = [
-    [-1.4, -1.2],
-    [1.4, -1.2],
-    [-1.4, 1.2],
-    [1.4, 1.2],
-  ];
-  for (const [lx, lz] of lampCoords) {
-    const cord = new THREE.Mesh(cordGeo, darkWoodMat);
-    cord.position.set(lx, H - 0.5, lz);
-    const cap = new THREE.Mesh(capGeo, brassMat);
-    cap.position.set(lx, H - 0.96, lz);
-    const shade = new THREE.Mesh(shadeGeo, lampShadeMat);
-    shade.position.set(lx, H - 1.2, lz);
-    const bulb = new THREE.Mesh(bulbGeo, bulbMat);
-    bulb.position.set(lx, H - 1.19, lz);
-    const lightCone = new THREE.Mesh(coneGeo, lampConeMat);
-    lightCone.position.set(lx, H - 2.24, lz);
-    group.add(cord, cap, shade, bulb, lightCone);
-  }
-
-  // Round Honey-Oak Central Game Table (smooth beveled LatheGeometry!)
+  // Round Honey-Walnut Central Game Table (smooth beveled LatheGeometry!)
   const tableProfile = [
     new THREE.Vector2(0, 0),
-    new THREE.Vector2(0.58, 0),
-    new THREE.Vector2(0.64, 0.03),
-    new THREE.Vector2(0.58, 0.06),
-    new THREE.Vector2(0.2, 0.1),
-    new THREE.Vector2(0.15, 0.38),
-    new THREE.Vector2(0.19, 0.64),
-    new THREE.Vector2(0.45, 0.69),
+    new THREE.Vector2(0.6, 0),
+    new THREE.Vector2(0.66, 0.03),
+    new THREE.Vector2(0.6, 0.065),
+    new THREE.Vector2(0.2, 0.11),
+    new THREE.Vector2(0.145, 0.38),
+    new THREE.Vector2(0.2, 0.64),
+    new THREE.Vector2(0.48, 0.69),
     new THREE.Vector2(0.0, 0.69),
   ];
   const tablePedestal = new THREE.Mesh(
-    regGeo(new THREE.LatheGeometry(tableProfile, 24)),
+    regGeo(new THREE.LatheGeometry(tableProfile, 28)),
     darkWoodMat,
   );
   tablePedestal.castShadow = true;
@@ -1364,7 +1828,7 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
   group.add(tablePedestal);
 
   const tableTop = new THREE.Mesh(
-    regGeo(new THREE.CylinderGeometry(1.32, 1.32, 0.09, 36)),
+    regGeo(new THREE.CylinderGeometry(1.34, 1.34, 0.09, 40)),
     woodMat,
   );
   tableTop.position.set(0, 0.735, 0);
@@ -1373,23 +1837,31 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
   group.add(tableTop);
 
   const tableRim = new THREE.Mesh(
-    regGeo(new THREE.TorusGeometry(1.32, 0.03, 8, 36)),
+    regGeo(new THREE.TorusGeometry(1.34, 0.032, 10, 44)),
     darkWoodMat,
   );
   tableRim.rotation.x = Math.PI / 2;
   tableRim.position.set(0, 0.742, 0);
   group.add(tableRim);
 
-  // Subtle decorative brass inlay ring on table center
+  // Decorative brass outer bevel & center inlay medallion
+  const outerBrassRing = new THREE.Mesh(
+    regGeo(new THREE.TorusGeometry(1.26, 0.008, 6, 44)),
+    brassMat,
+  );
+  outerBrassRing.rotation.x = Math.PI / 2;
+  outerBrassRing.position.set(0, 0.781, 0);
+  group.add(outerBrassRing);
+
   const inlayRing = new THREE.Mesh(
-    regGeo(new THREE.TorusGeometry(0.48, 0.008, 6, 32)),
+    regGeo(new THREE.TorusGeometry(0.46, 0.009, 6, 36)),
     brassMat,
   );
   inlayRing.rotation.x = Math.PI / 2;
-  inlayRing.position.set(0, 0.781, 0);
+  inlayRing.position.set(0, 0.782, 0);
   group.add(inlayRing);
 
-  // Cozy strawberry-gingham linen table runner across the central table
+  // Cozy gingham linen table runner
   const runnerMat = regMat(
     new THREE.MeshStandardMaterial({
       map: tableRunnerTex,
@@ -1397,7 +1869,7 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
       metalness: 0.0,
     }),
   );
-  const runner = new THREE.Mesh(regGeo(new THREE.PlaneGeometry(2.58, 0.56)), runnerMat);
+  const runner = new THREE.Mesh(regGeo(new THREE.PlaneGeometry(2.62, 0.56)), runnerMat);
   runner.rotation.x = -Math.PI / 2;
   runner.position.set(0, 0.783, 0);
   runner.receiveShadow = true;
@@ -1415,8 +1887,127 @@ export function buildBakeryKitchen(maxAnisotropy: number): KitchenBuildResult {
   };
 }
 
+export interface CenterLampBundle {
+  group: THREE.Group;
+  spotLight: THREE.SpotLight;
+  fillPoint: THREE.PointLight;
+  target: THREE.Object3D;
+  cone: THREE.Mesh;
+  baseSpotIntensity: number;
+  baseFillIntensity: number;
+}
+
 /**
- * Creates a crisp 2D canvas sprite for floating player nameplates across the 3D table.
+ * Single large vintage brass-and-enamel overhead dome lamp centered directly above the table.
+ * Illuminates the table and every seated player warmly while letting the surrounding kitchen
+ * walls and corners fall into moody darkness.
+ */
+export function buildCenterTableLamp(
+  assets: SharedAssetBank,
+  castShadow: boolean,
+  shadowSize: number,
+): CenterLampBundle {
+  const group = new THREE.Group();
+
+  // Ceiling medallion rosette (sits flush at ceiling y = 3.7)
+  const canopy = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.18, 0.24, 0.09, 20),
+    assets.goldMat,
+  );
+  canopy.position.set(0, 3.655, 0);
+
+  // Braided cord + decorative upper brass ring
+  const cord = new THREE.Mesh(assets.lampCordGeo, assets.lampCordMat);
+  cord.position.set(0, 3.04, 0);
+
+  const collarRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.068, 0.015, 8, 18),
+    assets.goldMat,
+  );
+  collarRing.rotation.x = Math.PI / 2;
+  collarRing.position.set(0, 2.74, 0);
+
+  // Stepped brass cap sitting on top of the wide dome
+  const cap = new THREE.Mesh(assets.lampCapGeo, assets.goldMat);
+  cap.position.set(0, 2.66, 0);
+
+  // Wide vintage dome shade (outer dark metal + glowing warm enamel interior)
+  const shadeOuter = new THREE.Mesh(assets.lampShadeGeo, assets.lampShadeOuterMat);
+  shadeOuter.position.set(0, 2.31, 0);
+
+  const shadeInner = new THREE.Mesh(assets.lampShadeGeo, assets.lampShadeInnerMat);
+  shadeInner.position.set(0, 2.31, 0);
+
+  // Heavy antique-gold bottom trim rim & decorative brass rivets ring
+  const rim = new THREE.Mesh(assets.lampRimGeo, assets.goldMat);
+  rim.rotation.x = Math.PI / 2;
+  rim.position.set(0, 2.31, 0);
+
+  const bandRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.455, 0.012, 8, 32),
+    assets.goldMat,
+  );
+  bandRing.rotation.x = Math.PI / 2;
+  bandRing.position.set(0, 2.46, 0);
+
+  // Large warm Edison bulb + subtle glowing glass diffuser dome
+  const bulb = new THREE.Mesh(assets.lampBulbGeo, assets.lampBulbMat);
+  bulb.position.set(0, 2.35, 0);
+
+  // Broad soft volumetric light cone covering table + all seated players
+  const cone = new THREE.Mesh(assets.lampConeGeo, assets.lampConeMat);
+  cone.position.set(0, 1.0, 0);
+
+  const target = new THREE.Object3D();
+  target.position.set(0, 0.72, 0);
+
+  // Single primary shadow-casting SpotLight wide enough to clearly reveal every player at the table
+  // while keeping rear kitchen walls & corners moody and dim.
+  const baseSpotIntensity = 22.0;
+  const spotLight = new THREE.SpotLight(0xffcf87, baseSpotIntensity, 5.9, Math.PI * 0.43, 0.78, 1.45);
+  spotLight.position.set(0, 2.46, 0);
+  spotLight.target = target;
+  spotLight.castShadow = castShadow;
+  spotLight.shadow.mapSize.width = shadowSize;
+  spotLight.shadow.mapSize.height = shadowSize;
+  spotLight.shadow.camera.near = 0.45;
+  spotLight.shadow.camera.far = 6.0;
+  spotLight.shadow.bias = -0.0005;
+  spotLight.shadow.normalBias = 0.022;
+
+  // Short-range warm grazing bulb fill so players' upper faces & hats glow gently beneath the dome
+  const baseFillIntensity = 3.2;
+  const fillPoint = new THREE.PointLight(0xffc970, baseFillIntensity, 3.8, 2);
+  fillPoint.position.set(0, 2.22, 0);
+
+  group.add(
+    canopy,
+    cord,
+    collarRing,
+    cap,
+    shadeOuter,
+    shadeInner,
+    rim,
+    bandRing,
+    bulb,
+    cone,
+    target,
+    spotLight,
+    fillPoint,
+  );
+  return {
+    group,
+    spotLight,
+    fillPoint,
+    target,
+    cone,
+    baseSpotIntensity,
+    baseFillIntensity,
+  };
+}
+
+/**
+ * Crisp 2D canvas sprite for floating player nameplates across the 3D table.
  */
 export function makeNameplateSprite(
   name: string,
@@ -1430,8 +2021,8 @@ export function makeNameplateSprite(
   const ctx = canvas.getContext('2d');
   if (ctx) {
     ctx.clearRect(0, 0, 256, 84);
-    ctx.fillStyle = 'rgba(255, 249, 236, 0.96)';
-    ctx.strokeStyle = isBusy ? '#D64550' : '#C99B55';
+    ctx.fillStyle = 'rgba(28, 19, 15, 0.88)';
+    ctx.strokeStyle = isBusy ? '#F05A66' : `#${PLAYER_HEX[color].toString(16).padStart(6, '0')}`;
     ctx.lineWidth = 4;
     ctx.beginPath();
     ctx.roundRect(10, 10, 236, isBusy ? 66 : 48, 24);
@@ -1440,19 +2031,19 @@ export function makeNameplateSprite(
 
     ctx.fillStyle = `#${PLAYER_HEX[color].toString(16).padStart(6, '0')}`;
     ctx.beginPath();
-    ctx.arc(36, 34, 10, 0, Math.PI * 2);
+    ctx.arc(36, 34, 9.5, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.fillStyle = '#56341C';
-    ctx.font = '700 24px "Fredoka", system-ui, sans-serif';
+    ctx.fillStyle = '#FFF3E0';
+    ctx.font = '700 23px "Fredoka", system-ui, sans-serif';
     ctx.textBaseline = 'middle';
     const raw = isBot ? `${name} (BOT)` : name;
     const label = raw.length > 14 ? `${raw.slice(0, 13)}…` : raw;
     ctx.fillText(label, 54, 35);
 
     if (isBusy) {
-      ctx.fillStyle = '#B82A38';
-      ctx.font = '800 18px "Nunito", system-ui, sans-serif';
+      ctx.fillStyle = '#FF9AA2';
+      ctx.font = '800 17px "Nunito", system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText('Meşgul', 128, 61);
     }
@@ -1460,139 +2051,462 @@ export function makeNameplateSprite(
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
   const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(0.7, 0.23, 1);
+  sprite.scale.set(0.68, 0.22, 1);
   sprite.renderOrder = 20;
   return sprite;
 }
 
+export interface CharTargetMat {
+  mat: THREE.MeshStandardMaterial;
+  baseColor: THREE.Color;
+  sootColor: THREE.Color;
+}
+
 export interface ChefRig {
   group: THREE.Group;
+  chairGroup: THREE.Group;
+  actorGroup: THREE.Group;
   bodyGroup: THREE.Group;
   headGroup: THREE.Group;
-  handL: THREE.Mesh;
-  handR: THREE.Mesh;
+  armL: THREE.Group;
+  armR: THREE.Group;
+  forearmL: THREE.Group;
+  forearmR: THREE.Group;
+  browL: THREE.Mesh;
+  browR: THREE.Mesh;
+  blushMat: THREE.MeshBasicMaterial;
+  charMats: CharTargetMat[];
+  applyCharLevel: (level: number, emberGlow: number) => void;
 }
 
 /**
- * Composite stylized 3D Chef character with double-breasted buttons, rosy cheeks,
- * catchlight eyes, smiling mouth, pleated chef hat, and cushioned wooden chair.
- * Returns animatable sub-groups so GameScene3D can drive lively zero-allocation reactions.
+ * Ultra-detailed composite stylized 3D Chef character with:
+ * - Bentwood café bistro chair with turned legs, curved spindle back & tufted cushion
+ * - Sculpted double-breasted chef coat, neckerchief scarf, 6 brass buttons & stitched apron
+ * - Tiny wooden spoon peeking out of apron pocket
+ * - Redesigned multi-part articulated arms (shoulder cap, upper sleeve, elbow joint,
+ *   bent forearm, crisp rolled cuff, wrist, rounded palm, 4 curled fingers & opposable thumb)
+ * - Expressive face with ears, distinct hair bangs/color, animated eyebrows, catchlight eyes
+ * - Pleated fluted Toque Blanche chef hat with gold headband stripe
+ * - Per-chef clonable materials for realistic bomb charring/blackening without affecting other players
  */
-export function buildChefCharacter(color: PlayerColor): ChefRig {
+export function buildChefCharacter(color: PlayerColor, assets: SharedAssetBank): ChefRig {
   const chef = new THREE.Group();
+  const chairGroup = new THREE.Group();
+  const actorGroup = new THREE.Group();
+  chef.add(chairGroup, actorGroup);
+
   const apronHex = PLAYER_HEX[color] ?? PLAYER_HEX.blue;
+  const hairHex = PLAYER_HAIR_HEX[color] ?? 0x4b3324;
+  const scarfHex = PLAYER_SCARF_HEX[color] ?? 0xffe2a0;
 
-  const chairMat = new THREE.MeshStandardMaterial({ color: 0x9c653f, roughness: 0.68 });
-  const cushionMat = new THREE.MeshStandardMaterial({ color: apronHex, roughness: 0.85 });
-  const jacketMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 });
-  const apronMat = new THREE.MeshStandardMaterial({ color: apronHex, roughness: 0.62 });
-  const skinMat = new THREE.MeshStandardMaterial({ color: 0xfbd8bc, roughness: 0.66 });
-  const hairMat = new THREE.MeshStandardMaterial({ color: 0x73442a, roughness: 0.84 });
-  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x2a180d, roughness: 0.2 });
-  const shineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-  const blushMat = new THREE.MeshBasicMaterial({ color: 0xf4989c, transparent: true, opacity: 0.7 });
+  // Per-chef cloned materials so bomb charring affects ONLY the bombed player!
+  const jacketMat = assets.jacketMat.clone();
+  const skinMat = assets.skinMat.clone();
+  const blushMat = assets.blushMat.clone();
+  const cushionMat = new THREE.MeshStandardMaterial({ color: apronHex, roughness: 0.88 });
+  const apronMat = new THREE.MeshStandardMaterial({
+    color: apronHex,
+    map: assets.apronTex,
+    roughness: 0.72,
+    metalness: 0.0,
+  });
+  const hairMat = new THREE.MeshStandardMaterial({ color: hairHex, roughness: 0.82 });
+  const scarfMat = new THREE.MeshStandardMaterial({ color: scarfHex, roughness: 0.68 });
+  const hatBandMat = new THREE.MeshStandardMaterial({
+    map: assets.hatBandTex,
+    roughness: 0.65,
+  });
 
-  // Rounded wooden chair with pastel cushion
-  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.06, 0.44), chairMat);
-  seat.position.set(0, 0.46, 0);
-  const cushion = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.04, 0.38), cushionMat);
-  cushion.position.set(0, 0.5, 0);
-  const back = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.52, 0.06), chairMat);
-  back.position.set(0, 0.74, -0.2);
-  chef.add(seat, cushion, back);
+  const charMats: CharTargetMat[] = [
+    { mat: jacketMat, baseColor: jacketMat.color.clone(), sootColor: new THREE.Color(0x1f1916) },
+    { mat: skinMat, baseColor: skinMat.color.clone(), sootColor: new THREE.Color(0x2a211c) },
+    { mat: apronMat, baseColor: apronMat.color.clone(), sootColor: new THREE.Color(0x191311) },
+    { mat: scarfMat, baseColor: scarfMat.color.clone(), sootColor: new THREE.Color(0x1d1613) },
+    { mat: hairMat, baseColor: hairMat.color.clone(), sootColor: new THREE.Color(0x120d0b) },
+    { mat: hatBandMat, baseColor: hatBandMat.color.clone(), sootColor: new THREE.Color(0x181310) },
+  ];
 
-  // Animatable torso group (pivots from waist at y = 0.52)
+  const _emberCol = new THREE.Color(0xff5212);
+  const applyCharLevel = (level: number, emberGlow: number) => {
+    const t = Math.max(0, Math.min(1, level));
+    for (let i = 0; i < charMats.length; i++) {
+      const item = charMats[i];
+      item.mat.color.copy(item.baseColor).lerp(item.sootColor, t);
+      if (emberGlow > 0.005) {
+        item.mat.emissive.copy(_emberCol);
+        item.mat.emissiveIntensity = emberGlow * 0.45;
+      } else {
+        item.mat.emissiveIntensity = 0;
+      }
+      // Slightly more matte/sooty when charred
+      if (item.mat === skinMat) {
+        item.mat.roughness = 0.62 + t * 0.34;
+      } else if (item.mat === jacketMat) {
+        item.mat.roughness = 0.78 + t * 0.2;
+      }
+    }
+    blushMat.opacity = 0.62 * (1 - t);
+  };
+
+  // Bentwood café chair (4 turned legs, contoured seat, tufted cushion, curved arched backrest)
+  const legGeo = new THREE.CylinderGeometry(0.022, 0.017, 0.45, 8);
+  const legCoords: [number, number][] = [
+    [-0.19, -0.18],
+    [0.19, -0.18],
+    [-0.19, 0.17],
+    [0.19, 0.17],
+  ];
+  legCoords.forEach(([lx, lz]) => {
+    const leg = new THREE.Mesh(legGeo, assets.chairWoodMat);
+    leg.position.set(lx, 0.225, lz);
+    chairGroup.add(leg);
+  });
+
+  const seat = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.24, 0.055, 18), assets.chairWoodMat);
+  seat.position.set(0, 0.455, 0);
+  const cushion = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.225, 0.045, 18), cushionMat);
+  cushion.position.set(0, 0.495, 0.005);
+  chairGroup.add(seat, cushion);
+
+  const backArch = new THREE.Mesh(
+    new THREE.TorusGeometry(0.22, 0.024, 8, 20, Math.PI),
+    assets.chairWoodMat,
+  );
+  backArch.position.set(0, 0.72, -0.2);
+  chairGroup.add(backArch);
+  const spindleGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.36, 7);
+  [-0.14, 0, 0.14].forEach((sx, idx) => {
+    const sp = new THREE.Mesh(spindleGeo, assets.chairWoodMat);
+    sp.position.set(sx, idx === 1 ? 0.69 : 0.66, -0.2);
+    chairGroup.add(sp);
+  });
+  [-0.22, 0.22].forEach((sx) => {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.28, 8), assets.chairWoodMat);
+    post.position.set(sx, 0.59, -0.2);
+    chairGroup.add(post);
+  });
+
+  // Animatable torso group (pivots inside actorGroup so bomb launch flings the chef OFF the chair!)
   const bodyGroup = new THREE.Group();
   bodyGroup.position.set(0, 0.52, 0.02);
-  chef.add(bodyGroup);
+  actorGroup.add(bodyGroup);
 
-  // White Chef Jacket torso
-  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.235, 0.52, 14), jacketMat);
-  torso.position.set(0, 0.22, 0);
+  // Sculpted LatheGeometry chef coat torso
+  const torsoProfile = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.235, 0.0),
+    new THREE.Vector2(0.242, 0.11),
+    new THREE.Vector2(0.215, 0.26),
+    new THREE.Vector2(0.228, 0.38),
+    new THREE.Vector2(0.185, 0.47),
+    new THREE.Vector2(0.095, 0.51),
+    new THREE.Vector2(0.0, 0.51),
+  ];
+  const torso = new THREE.Mesh(new THREE.LatheGeometry(torsoProfile, 20), jacketMat);
   torso.castShadow = true;
+  torso.receiveShadow = true;
   bodyGroup.add(torso);
 
-  // Colored Apron Front Panel + Straps
-  const apron = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.4, 0.09), apronMat);
-  apron.position.set(0, 0.17, 0.14);
-  const strapL = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.16, 0.05), apronMat);
-  strapL.position.set(-0.09, 0.42, 0.135);
+  // Crisp folded collar + neckerchief scarf & knot
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.118, 0.024, 8, 18), jacketMat);
+  collar.rotation.x = Math.PI / 2;
+  collar.position.set(0, 0.485, 0.01);
+  const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.112, 0.022, 8, 18), scarfMat);
+  scarf.rotation.x = Math.PI / 2;
+  scarf.position.set(0, 0.455, 0.02);
+  const scarfTailL = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.11, 6), scarfMat);
+  scarfTailL.position.set(-0.025, 0.39, 0.16);
+  scarfTailL.rotation.set(0.35, 0, 2.75);
+  const scarfTailR = new THREE.Mesh(new THREE.ConeGeometry(0.026, 0.095, 6), scarfMat);
+  scarfTailR.position.set(0.028, 0.395, 0.16);
+  scarfTailR.rotation.set(0.35, 0, -2.75);
+  bodyGroup.add(collar, scarf, scarfTailL, scarfTailR);
+
+  // Double-breasted 6 glossy gold/pearl buttons
+  const btnGeo = new THREE.SphereGeometry(0.013, 8, 6);
+  [0.24, 0.32, 0.4].forEach((by) => {
+    [-0.068, 0.068].forEach((bx) => {
+      const btn = new THREE.Mesh(btnGeo, assets.pearlButtonMat);
+      btn.position.set(bx, by, 0.215);
+      bodyGroup.add(btn);
+    });
+  });
+
+  // Colored stitched apron front panel + waist tie + cross straps + pocket wooden spoon
+  const apron = new THREE.Mesh(new THREE.BoxGeometry(0.285, 0.34, 0.055), apronMat);
+  apron.position.set(0, 0.16, 0.19);
+  const waistBand = new THREE.Mesh(new THREE.TorusGeometry(0.218, 0.019, 8, 22), apronMat);
+  waistBand.rotation.x = Math.PI / 2;
+  waistBand.position.set(0, 0.26, 0.01);
+  const strapL = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.19, 0.036), apronMat);
+  strapL.position.set(-0.095, 0.39, 0.165);
+  strapL.rotation.x = -0.18;
   const strapR = strapL.clone();
-  strapR.position.x = 0.09;
-  bodyGroup.add(apron, strapL, strapR);
+  strapR.position.x = 0.095;
+  bodyGroup.add(apron, waistBand, strapL, strapR);
 
-  // Little animatable hands resting comfortably
-  const handL = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 6), skinMat);
-  handL.position.set(-0.2, 0.3, 0.26);
-  const handR = handL.clone();
-  handR.position.x = 0.2;
-  bodyGroup.add(handL, handR);
+  // Cute wooden spoon peeking from apron pocket
+  const spoonHandle = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.0085, 0.007, 0.12, 6),
+    assets.spoonWoodMat,
+  );
+  spoonHandle.position.set(0.085, 0.18, 0.22);
+  spoonHandle.rotation.z = -0.25;
+  const spoonHead = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 6), assets.spoonWoodMat);
+  spoonHead.scale.set(0.9, 1.35, 0.35);
+  spoonHead.position.set(0.1, 0.24, 0.22);
+  spoonHead.rotation.z = -0.25;
+  bodyGroup.add(spoonHandle, spoonHead);
 
-  // Animatable head + hair + hat group (pivots from neck at y = 0.52 in bodyGroup space)
+  // Redesigned multi-part articulated arms:
+  // shoulder deltoid cap -> tapered upper sleeve -> elbow joint -> hinged forearm pivot ->
+  // rolled double-ring chef cuff -> wrist -> sculpted rounded palm -> 4 curled fingers + thumb
+  const makeArm = (side: -1 | 1): { shoulderPivot: THREE.Group; elbowPivot: THREE.Group } => {
+    const shoulderPivot = new THREE.Group();
+    shoulderPivot.position.set(side * 0.218, 0.395, 0.015);
+
+    // Full rounded shoulder puff seamlessly blended into torso shoulder
+    const shoulderCap = new THREE.Mesh(new THREE.SphereGeometry(0.082, 12, 9), jacketMat);
+    shoulderCap.scale.set(0.95, 1.05, 0.98);
+    shoulderCap.position.set(side * 0.008, -0.005, 0.0);
+    shoulderPivot.add(shoulderCap);
+
+    // Tapered upper arm sleeve angled slightly outward & down to elbow
+    const upperLen = 0.19;
+    const upperSleeve = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.068, 0.056, upperLen, 12),
+      jacketMat,
+    );
+    upperSleeve.position.set(side * 0.026, -upperLen * 0.5, 0.01);
+    upperSleeve.rotation.z = side * 0.22;
+    upperSleeve.rotation.x = -0.06;
+    upperSleeve.castShadow = true;
+    shoulderPivot.add(upperSleeve);
+
+    // Smooth elbow joint pivot (lets forearm bend forward naturally toward the table!)
+    const elbowPivot = new THREE.Group();
+    elbowPivot.position.set(side * 0.048, -upperLen + 0.004, 0.022);
+    shoulderPivot.add(elbowPivot);
+
+    const elbowBall = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), jacketMat);
+    elbowPivot.add(elbowBall);
+
+    // Forearm sleeve (pointing forward along +Z inside elbowPivot local space)
+    const foreLen = 0.165;
+    const forearmSleeve = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.056, 0.046, foreLen, 14),
+      jacketMat,
+    );
+    forearmSleeve.rotation.x = Math.PI / 2;
+    forearmSleeve.position.set(0, 0, foreLen * 0.5);
+    forearmSleeve.castShadow = true;
+    elbowPivot.add(forearmSleeve);
+
+    // Double rolled crisp chef cuff right before the wrist
+    const cuffOuter = new THREE.Mesh(
+      new THREE.TorusGeometry(0.049, 0.014, 8, 16),
+      jacketMat,
+    );
+    cuffOuter.position.set(0, 0, foreLen - 0.005);
+    const cuffTrim = new THREE.Mesh(
+      new THREE.TorusGeometry(0.046, 0.006, 6, 16),
+      apronMat,
+    );
+    cuffTrim.position.set(0, 0, foreLen - 0.022);
+    elbowPivot.add(cuffOuter, cuffTrim);
+
+    // Skin wrist transitioning smoothly into palm
+    const wrist = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.032, 0.036, 0.042, 10),
+      skinMat,
+    );
+    wrist.rotation.x = Math.PI / 2;
+    wrist.position.set(0, 0, foreLen + 0.012);
+    elbowPivot.add(wrist);
+
+    // Sculpted hand group (flattened rounded palm + 4 curled fingers + opposable thumb)
+    const handGroup = new THREE.Group();
+    handGroup.position.set(0, -0.002, foreLen + 0.056);
+    elbowPivot.add(handGroup);
+
+    const palm = new THREE.Mesh(new THREE.SphereGeometry(0.044, 10, 8), skinMat);
+    palm.scale.set(1.06, 0.62, 1.05);
+    handGroup.add(palm);
+
+    // 4 softly curled sculpted fingers fanned slightly across the palm front
+    const fingerSpecs: Array<{ x: number; len: number; r: number; yaw: number }> = [
+      { x: -0.028, len: 0.042, r: 0.0115, yaw: -0.1 },
+      { x: -0.009, len: 0.05, r: 0.012, yaw: -0.03 },
+      { x: 0.01, len: 0.047, r: 0.0115, yaw: 0.03 },
+      { x: 0.027, len: 0.037, r: 0.0102, yaw: 0.1 },
+    ];
+    fingerSpecs.forEach(({ x, len, r, yaw }) => {
+      const f = new THREE.Mesh(new THREE.CapsuleGeometry(r, len * 0.56, 3, 6), skinMat);
+      f.position.set(side * -x, -0.006, 0.044 + len * 0.18);
+      f.rotation.set(Math.PI * 0.44, yaw * side, 0);
+      handGroup.add(f);
+    });
+
+    // Opposable thumb angled naturally inward on the inner palm side
+    const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.0125, 0.028, 3, 6), skinMat);
+    thumb.position.set(side * -0.042, 0.004, 0.016);
+    thumb.rotation.set(Math.PI * 0.36, side * 0.72, side * 0.35);
+    handGroup.add(thumb);
+
+    return { shoulderPivot, elbowPivot };
+  };
+  const armLBuilt = makeArm(-1);
+  const armRBuilt = makeArm(1);
+  const armL = armLBuilt.shoulderPivot;
+  const armR = armRBuilt.shoulderPivot;
+  const forearmL = armLBuilt.elbowPivot;
+  const forearmR = armRBuilt.elbowPivot;
+  bodyGroup.add(armL, armR);
+
+  // Animatable head + sculpted hair + face + pleated toque hat
   const headGroup = new THREE.Group();
-  headGroup.position.set(0, 0.52, 0.01);
+  headGroup.position.set(0, 0.52, 0.02);
   bodyGroup.add(headGroup);
 
-  // Head
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.195, 14, 12), skinMat);
-  head.position.set(0, 0.14, 0);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.078, 0.08, 12), skinMat);
+  neck.position.set(0, 0.01, 0);
+  headGroup.add(neck);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.195, 20, 16), skinMat);
+  head.scale.set(1.03, 0.98, 0.98);
+  head.position.set(0, 0.16, 0);
   head.castShadow = true;
+  head.receiveShadow = true;
   headGroup.add(head);
 
-  // Hair cap
-  const hair = new THREE.Mesh(
-    new THREE.SphereGeometry(0.2, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52),
+  // Cute sculpted ears
+  const earGeo = new THREE.SphereGeometry(0.042, 8, 6);
+  const earL = new THREE.Mesh(earGeo, skinMat);
+  earL.position.set(-0.196, 0.15, -0.01);
+  earL.scale.set(0.55, 1, 0.85);
+  const earR = earL.clone();
+  earR.position.x = 0.196;
+  headGroup.add(earL, earR);
+
+  // Layered hair volume + cute bangs tufts
+  const hairBack = new THREE.Mesh(
+    new THREE.SphereGeometry(0.206, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56),
     hairMat,
   );
-  hair.position.set(0, 0.16, -0.02);
-  headGroup.add(hair);
+  hairBack.position.set(0, 0.18, -0.022);
+  headGroup.add(hairBack);
+  const bangGeo = new THREE.SphereGeometry(0.068, 10, 8);
+  [-0.1, -0.02, 0.065, 0.13].forEach((bx, idx) => {
+    const bang = new THREE.Mesh(bangGeo, hairMat);
+    bang.scale.set(0.95, 0.72, 0.65);
+    bang.position.set(bx, 0.285 - (idx % 2) * 0.015, 0.145);
+    headGroup.add(bang);
+  });
 
-  // Glossy eyes with white catchlights + rosy cheeks + smile
-  const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 6), eyeMat);
-  eyeL.position.set(-0.068, 0.15, 0.17);
+  // Expressive glossy eyes with double white catchlights
+  const eyeGeo = new THREE.SphereGeometry(0.027, 10, 8);
+  const eyeL = new THREE.Mesh(eyeGeo, assets.eyeMat);
+  eyeL.position.set(-0.072, 0.165, 0.175);
   const eyeR = eyeL.clone();
-  eyeR.position.x = 0.068;
-  const shineL = new THREE.Mesh(new THREE.SphereGeometry(0.009, 6, 6), shineMat);
-  shineL.position.set(-0.075, 0.16, 0.192);
-  const shineR = shineL.clone();
-  shineR.position.x = 0.061;
+  eyeR.position.x = 0.072;
 
-  const blushL = new THREE.Mesh(new THREE.CircleGeometry(0.034, 8), blushMat);
-  blushL.position.set(-0.112, 0.1, 0.158);
-  blushL.rotation.y = -0.36;
+  const shineBigGeo = new THREE.SphereGeometry(0.01, 6, 6);
+  const shineSmallGeo = new THREE.SphereGeometry(0.0055, 6, 6);
+  const sL1 = new THREE.Mesh(shineBigGeo, assets.shineMat);
+  sL1.position.set(-0.08, 0.175, 0.197);
+  const sL2 = new THREE.Mesh(shineSmallGeo, assets.shineMat);
+  sL2.position.set(-0.063, 0.156, 0.198);
+  const sR1 = sL1.clone();
+  sR1.position.x = 0.064;
+  const sR2 = sL2.clone();
+  sR2.position.x = 0.081;
+
+  // Animatable eyebrows
+  const browGeo = new THREE.BoxGeometry(0.056, 0.014, 0.014);
+  const browL = new THREE.Mesh(browGeo, hairMat);
+  browL.position.set(-0.075, 0.222, 0.174);
+  browL.rotation.z = 0.08;
+  const browR = new THREE.Mesh(browGeo, hairMat);
+  browR.position.set(0.075, 0.222, 0.174);
+  browR.rotation.z = -0.08;
+
+  // Cute button nose + rosy cheeks + warm smile
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 8), skinMat);
+  nose.scale.set(1.1, 0.85, 0.9);
+  nose.position.set(0, 0.132, 0.196);
+
+  const blushGeo = new THREE.CircleGeometry(0.036, 10);
+  const blushL = new THREE.Mesh(blushGeo, blushMat);
+  blushL.position.set(-0.118, 0.115, 0.16);
+  blushL.rotation.y = -0.4;
   const blushR = blushL.clone();
-  blushR.position.x = 0.112;
-  blushR.rotation.y = 0.36;
+  blushR.position.x = 0.118;
+  blushR.rotation.y = 0.4;
 
   const smile = new THREE.Mesh(
-    new THREE.TorusGeometry(0.04, 0.008, 6, 10, Math.PI),
-    eyeMat,
+    new THREE.TorusGeometry(0.038, 0.008, 6, 12, Math.PI),
+    assets.eyeMat,
   );
-  smile.position.set(0, 0.085, 0.17);
+  smile.position.set(0, 0.095, 0.175);
   smile.rotation.z = Math.PI;
-  headGroup.add(eyeL, eyeR, shineL, shineR, blushL, blushR, smile);
+  headGroup.add(eyeL, eyeR, sL1, sL2, sR1, sR2, browL, browR, nose, blushL, blushR, smile);
 
-  // Plump pleated white chef toque hat
-  const hatBand = new THREE.Mesh(new THREE.CylinderGeometry(0.168, 0.172, 0.11, 14), jacketMat);
-  hatBand.position.set(0, 0.33, -0.01);
-  const puffC = new THREE.Mesh(new THREE.SphereGeometry(0.165, 12, 8), jacketMat);
-  puffC.position.set(0, 0.46, -0.01);
-  const puffL = new THREE.Mesh(new THREE.SphereGeometry(0.128, 10, 8), jacketMat);
-  puffL.position.set(-0.122, 0.42, -0.01);
-  const puffR = puffL.clone();
-  puffR.position.x = 0.122;
-  headGroup.add(hatBand, puffC, puffL, puffR);
+  // Jaunty fluted Toque Blanche pleated chef hat
+  const hatGroup = new THREE.Group();
+  hatGroup.position.set(0, 0.31, -0.015);
+  hatGroup.rotation.z = color === 'blue' || color === 'green' ? 0.05 : -0.05;
+  const hatBand = new THREE.Mesh(new THREE.CylinderGeometry(0.178, 0.174, 0.12, 20), hatBandMat);
+  hatBand.position.y = 0.03;
+  hatBand.castShadow = true;
+  hatGroup.add(hatBand);
 
-  return { group: chef, bodyGroup, headGroup, handL, handR };
+  const puffCenter = new THREE.Mesh(new THREE.SphereGeometry(0.155, 14, 10), jacketMat);
+  puffCenter.position.y = 0.17;
+  puffCenter.scale.set(1.06, 0.92, 1.06);
+  puffCenter.castShadow = true;
+  hatGroup.add(puffCenter);
+
+  const lobeGeo = new THREE.SphereGeometry(0.102, 10, 8);
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const lobe = new THREE.Mesh(lobeGeo, jacketMat);
+    lobe.position.set(Math.cos(a) * 0.118, 0.135, Math.sin(a) * 0.118);
+    lobe.scale.set(0.95, 1.05, 0.95);
+    hatGroup.add(lobe);
+  }
+  headGroup.add(hatGroup);
+
+  return {
+    group: chef,
+    chairGroup,
+    actorGroup,
+    bodyGroup,
+    headGroup,
+    armL,
+    armR,
+    forearmL,
+    forearmR,
+    browL,
+    browR,
+    blushMat,
+    charMats,
+    applyCharLevel,
+  };
 }
 
 export interface CakeMeshBundle {
   root: THREE.Group;
   bodyGroup: THREE.Group;
+  crumbMesh: THREE.Mesh;
+  sootMesh: THREE.Mesh;
   glowRing: THREE.Mesh;
   sparkMesh: THREE.Mesh;
+  sparkHalo: THREE.Mesh;
   fuseMesh: THREE.Mesh;
   hitProxy: THREE.Mesh;
   baseScale: number;
@@ -1601,20 +2515,21 @@ export interface CakeMeshBundle {
 }
 
 /**
- * Composite 3D Strawberry Cake on a scalloped lace doily & LatheGeometry ceramic stand.
- * Reuses shared geometries & materials from SharedAssetBank for rock-solid 2GB RAM performance.
+ * Ultra-detailed composite patisserie Strawberry Cake on a scalloped lace doily
+ * & gold-rimmed porcelain pedestal stand. All geometry/materials shared via SharedAssetBank.
  */
 export function buildCakeMesh(cakeId: string, assets: SharedAssetBank): CakeMeshBundle {
   const root = new THREE.Group();
   root.userData.cakeId = cakeId;
 
-  // Delicate scalloped lace doily placemat sitting flush on wooden tabletop
+  // Lit scalloped lace doily sitting flush on the tabletop
   const doily = new THREE.Mesh(assets.doilyGeo, assets.doilyMat);
   doily.rotation.x = -Math.PI / 2;
   doily.position.y = 0.002;
+  doily.receiveShadow = true;
   root.add(doily);
 
-  // Baked soft contact shadow beneath cake pedestal
+  // Soft radial contact shadow beneath pedestal
   const shadowDisk = new THREE.Mesh(assets.shadowDiskGeo, assets.shadowDiskMat);
   shadowDisk.rotation.x = -Math.PI / 2;
   shadowDisk.position.y = 0.005;
@@ -1623,100 +2538,167 @@ export function buildCakeMesh(cakeId: string, assets: SharedAssetBank): CakeMesh
   // Selection golden glow ring
   const glowRing = new THREE.Mesh(assets.glowRingGeo, assets.glowRingMat);
   glowRing.rotation.x = Math.PI / 2;
-  glowRing.position.y = 0.014;
+  glowRing.position.y = 0.015;
   glowRing.visible = false;
   root.add(glowRing);
 
-  // Elegant LatheGeometry ceramic cake stand
+  // Fluted porcelain pedestal stand + metallic gold rim trim
   const stand = new THREE.Mesh(assets.cakeStandGeo, assets.cakeStandMat);
   stand.castShadow = true;
   stand.receiveShadow = true;
   root.add(stand);
 
-  // Shrinkable cake body group sitting right on top of the stand plate (y = 0.104)
+  const goldRim = new THREE.Mesh(assets.goldTrimRingGeo, assets.goldMat);
+  goldRim.rotation.x = Math.PI / 2;
+  goldRim.position.y = 0.111;
+  root.add(goldRim);
+
+  // Crumb & scorch soot decals revealed on pedestal top after bites / bomb explosion
+  const crumbMesh = new THREE.Mesh(assets.crumbGeo, assets.crumbMat);
+  crumbMesh.rotation.x = -Math.PI / 2;
+  crumbMesh.position.y = 0.11;
+  crumbMesh.visible = false;
+  root.add(crumbMesh);
+
+  const sootMesh = new THREE.Mesh(assets.crumbGeo, assets.sootMat);
+  sootMesh.rotation.x = -Math.PI / 2;
+  sootMesh.position.y = 0.112;
+  sootMesh.visible = false;
+  root.add(sootMesh);
+
+  // Shrinkable multi-part patisserie cake body
   const bodyGroup = new THREE.Group();
-  bodyGroup.position.y = 0.104;
+  bodyGroup.position.y = 0.108;
   root.add(bodyGroup);
 
   const lower = new THREE.Mesh(assets.lowerCakeGeo, assets.cakePinkMat);
-  lower.position.y = 0.028;
+  lower.position.y = 0.031;
   lower.castShadow = true;
+  lower.receiveShadow = true;
   bodyGroup.add(lower);
 
   const mid = new THREE.Mesh(assets.midCakeGeo, assets.cakeSpongeMat);
-  mid.position.y = 0.081;
+  mid.position.y = 0.088;
   mid.castShadow = true;
+  mid.receiveShadow = true;
   bodyGroup.add(mid);
 
   const topIcing = new THREE.Mesh(assets.topIcingGeo, assets.cakeIcingMat);
-  topIcing.position.y = 0.122;
+  topIcing.position.y = 0.128;
   topIcing.castShadow = true;
+  topIcing.receiveShadow = true;
   bodyGroup.add(topIcing);
 
-  // Organic scalloped frosting drips around cake edge
-  for (let i = 0; i < 8; i++) {
-    const a = (i / 8) * Math.PI * 2;
+  // Raised whipped-cream piping collar around upper edge
+  const pipingRim = new THREE.Mesh(assets.pipingRimGeo, assets.creamRosetteMat);
+  pipingRim.rotation.x = Math.PI / 2;
+  pipingRim.position.y = 0.143;
+  bodyGroup.add(pipingRim);
+
+  // 10 varied glossy strawberry frosting drips around the perimeter
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * Math.PI * 2;
     const drip = new THREE.Mesh(assets.dripGeo, assets.cakePinkMat);
-    const len = i % 2 === 0 ? 1.45 : 1.05;
-    drip.scale.set(1.0, len, 0.72);
-    drip.position.set(Math.cos(a) * 0.132, 0.108 - (len - 1) * 0.014, Math.sin(a) * 0.132);
+    const len = i % 3 === 0 ? 1.38 : i % 2 === 0 ? 1.0 : 0.72;
+    drip.scale.set(0.92, len, 0.72);
+    drip.position.set(
+      Math.cos(a) * 0.135,
+      0.132 - len * 0.056,
+      Math.sin(a) * 0.135,
+    );
     bodyGroup.add(drip);
   }
 
-  // 6 Cream rosettes + glossy red strawberries with green leafy calyx
-  for (let i = 0; i < 6; i++) {
-    const a = (i / 6) * Math.PI * 2;
-    const rx = Math.cos(a) * 0.089;
-    const rz = Math.sin(a) * 0.089;
-    const cream = new THREE.Mesh(assets.rosetteGeo, assets.creamRosetteMat);
-    cream.scale.set(1, 0.78, 1);
-    cream.position.set(rx, 0.145, rz);
-    const berry = new THREE.Mesh(assets.berryGeo, assets.berryMat);
-    berry.position.set(rx, 0.175, rz);
-    const leaf = new THREE.Mesh(assets.leafGeo, assets.leafMat);
-    leaf.position.set(rx, 0.154, rz);
-    bodyGroup.add(cream, berry, leaf);
+  // 12 golden sugar pearls encircling cake base
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const pearl = new THREE.Mesh(assets.pearlGeo, assets.goldMat);
+    pearl.position.set(Math.cos(a) * 0.141, 0.008, Math.sin(a) * 0.141);
+    bodyGroup.add(pearl);
   }
 
-  // Braided fuse + flickering golden spark
+  // 6 Piped cream swirl rosettes + realistic seed-speckled strawberries + leaf calyx
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const rx = Math.cos(a) * 0.092;
+    const rz = Math.sin(a) * 0.092;
+    const rosette = new THREE.Mesh(assets.rosetteGeo, assets.creamRosetteMat);
+    rosette.position.set(rx, 0.143, rz);
+
+    const berry = new THREE.Mesh(assets.berryGeo, assets.berryMat);
+    berry.position.set(rx, 0.165, rz);
+    berry.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.14;
+    berry.rotation.y = a;
+
+    const leaf = new THREE.Mesh(assets.leafGeo, assets.leafMat);
+    leaf.position.set(rx, 0.168, rz);
+    leaf.rotation.x = Math.PI;
+    bodyGroup.add(rosette, berry, leaf);
+  }
+
+  // 3 cute chocolate wafer curls nestled between strawberries
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2 + Math.PI / 6;
+    const wafer = new THREE.Mesh(assets.waferGeo, assets.chocolateMat);
+    wafer.position.set(Math.cos(a) * 0.068, 0.175, Math.sin(a) * 0.068);
+    wafer.rotation.set(0.42, a, 0.35);
+    bodyGroup.add(wafer);
+  }
+
+  // Brass fuse collar + curved braided fuse + glowing dual-layer flame spark
+  const grommet = new THREE.Mesh(assets.grommetGeo, assets.goldMat);
+  grommet.position.set(0, 0.15, 0);
+  bodyGroup.add(grommet);
+
   const fuseMesh = new THREE.Mesh(assets.fuseGeo, assets.fuseMat);
-  fuseMesh.position.set(0.008, 0.17, 0);
-  fuseMesh.rotation.z = -0.22;
+  fuseMesh.position.set(0, 0.154, 0);
   bodyGroup.add(fuseMesh);
 
   const sparkMesh = new THREE.Mesh(assets.sparkGeo, assets.sparkMat);
-  sparkMesh.position.set(0.018, 0.21, 0);
+  sparkMesh.position.set(0.014, 0.236, 0.002);
   bodyGroup.add(sparkMesh);
+
+  const sparkHalo = new THREE.Mesh(assets.sparkHaloGeo, assets.sparkHaloMat);
+  sparkHalo.position.copy(sparkMesh.position);
+  bodyGroup.add(sparkHalo);
 
   // Invisible raycast proxy for snappy touch/click selection
   const hitProxy = new THREE.Mesh(
     assets.hitProxyGeo,
     new THREE.MeshBasicMaterial({ visible: false }),
   );
-  hitProxy.position.y = 0.19;
+  hitProxy.position.y = 0.2;
   hitProxy.userData.cakeId = cakeId;
   root.add(hitProxy);
 
   const bundle: CakeMeshBundle = {
     root,
     bodyGroup,
+    crumbMesh,
+    sootMesh,
     glowRing,
     sparkMesh,
+    sparkHalo,
     fuseMesh,
     hitProxy,
     baseScale: 1.0,
     bounceAmount: 0.22,
     updateVisualState: (bitesLeft: number, exploded: boolean, isSelected: boolean) => {
       glowRing.visible = isSelected && !exploded && bitesLeft > 0;
+      sootMesh.visible = exploded;
+      crumbMesh.visible = !exploded && bitesLeft < 3;
+
       if (exploded || bitesLeft <= 0) {
         bodyGroup.visible = false;
         sparkMesh.visible = false;
+        sparkHalo.visible = false;
         return;
       }
 
       bodyGroup.visible = true;
       sparkMesh.visible = true;
-      bundle.baseScale = bitesLeft === 3 ? 1.0 : bitesLeft === 2 ? 0.78 : 0.56;
+      sparkHalo.visible = true;
+      bundle.baseScale = bitesLeft === 3 ? 1.0 : bitesLeft === 2 ? 0.8 : 0.6;
     },
   };
 

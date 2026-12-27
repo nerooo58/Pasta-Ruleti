@@ -43,6 +43,32 @@ function makeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function secureRandomInt(maxExclusive: number): number {
+  if (maxExclusive <= 1) return 0;
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+    const limit = Math.floor(0xffffffff / maxExclusive) * maxExclusive;
+    const buf = new Uint32Array(1);
+    let val = 0;
+    do {
+      globalThis.crypto.getRandomValues(buf);
+      val = buf[0];
+    } while (val >= limit);
+    return val % maxExclusive;
+  }
+  return Math.floor(Math.random() * maxExclusive);
+}
+
+function secureShuffle<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = secureRandomInt(i + 1);
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
 function buildRoundCakesAndSecrets(
   players: RoomPlayer[],
   round: number,
@@ -59,7 +85,7 @@ function buildRoundCakesAndSecrets(
   const ids: string[] = [];
 
   players.forEach((player, idx) => {
-    const cakeId = `c_r${round}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+    const cakeId = `c_r${round}_${idx}_${secureRandomInt(1_000_000).toString(36)}`;
     ids.push(cakeId);
     cakes[cakeId] = {
       id: cakeId,
@@ -77,22 +103,17 @@ function buildRoundCakesAndSecrets(
     };
   });
 
-  // Fisher-Yates shuffle so bomb cakes are distributed completely randomly.
+  // Cryptographically unbiased double-shuffle so EVERY single round (1..5)
+  // assigns bombs completely freshly and independently.
   // For 4 players: EXACTLY 2 bomb cakes and 2 clean cakes.
   // For 3 players: 2 bomb, 1 clean. For 2 players: 1 bomb, 1 clean.
-  const shuffled = [...ids];
-  for (let i = shuffled.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    const tmp = shuffled[i];
-    shuffled[i] = shuffled[j];
-    shuffled[j] = tmp;
-  }
+  const shuffled = secureShuffle(secureShuffle(ids));
 
   const bombCount = shuffled.length === 0 ? 0 : Math.min(shuffled.length, Math.ceil(shuffled.length / 2));
   shuffled.forEach((cakeId, idx) => {
     if (idx < bombCount) {
       // Strictly ONE random bite (1, 2, or 3) contains the bomb — never all bites.
-      secrets[cakeId] = { bombBite: 1 + Math.floor(Math.random() * CAKE_MAX_BITES) };
+      secrets[cakeId] = { bombBite: 1 + secureRandomInt(CAKE_MAX_BITES) };
     } else {
       secrets[cakeId] = { bombBite: 0 };
     }
@@ -240,118 +261,149 @@ export async function startNextRound(
   });
 }
 
+const inFlightActionIds = new Set<string>();
+const resolvedActionIds = new Set<string>();
+let actionQueue: Promise<void> = Promise.resolve();
+
+function rememberResolvedAction(id: string): void {
+  resolvedActionIds.add(id);
+  if (resolvedActionIds.size > 300) {
+    const oldest = resolvedActionIds.values().next().value;
+    if (oldest) resolvedActionIds.delete(oldest);
+  }
+}
+
 /**
  * Host resolves a player's 'bite' or 'sniff' action against secret bomb positions.
+ * Deduplicated by action.id and strictly serialized so concurrent onValue/direct calls
+ * can never deduct two bites or double-charge sniff on a single click.
  */
 export async function hostResolveAction(
   code: string,
   action: GameActionRequest,
   serverNowMs: number,
 ): Promise<void> {
-  const database = requireDb();
-  const actionRef = ref(database, `rooms/${code}/game/actions/${action.id}`);
-
-  // Remove action first so duplicate listeners never double-process it
-  await remove(actionRef);
-
-  const [gameSnap, secretSnap] = await Promise.all([
-    get(ref(database, `rooms/${code}/game`)),
-    get(ref(database, `rooms/${code}/gameSecrets/cakes/${action.cakeId}`)),
-  ]);
-
-  if (!gameSnap.exists()) return;
-  const game = gameSnap.val() as GameStateData;
-  if (game.phase !== 'playing') return;
-
-  const cake = game.cakes?.[action.cakeId];
-  if (!cake || cake.ownerUid !== action.actorUid || cake.exploded || cake.bitesLeft <= 0) {
+  if (inFlightActionIds.has(action.id) || resolvedActionIds.has(action.id)) {
     return;
   }
+  inFlightActionIds.add(action.id);
 
-  const secret = (secretSnap.exists() ? secretSnap.val() : { bombBite: 0 }) as CakeSecret;
-  const nextBiteNumber = cake.maxBites - cake.bitesLeft + 1;
-  const isBomb = secret.bombBite === nextBiteNumber;
-  const currentScore = game.scores?.[action.actorUid] ?? 0;
-  const currentStat: RoundStatEntry = game.roundStats?.[action.actorUid] ?? {
-    cleanBites: 0,
-    bombsHit: 0,
-    roundDelta: 0,
-  };
+  const run = actionQueue.then(async () => {
+    try {
+      if (resolvedActionIds.has(action.id)) return;
+      const database = requireDb();
+      const actionRef = ref(database, `rooms/${code}/game/actions/${action.id}`);
 
-  if (action.type === 'sniff') {
-    if (currentScore < SNIFF_COST) return;
-    const newScore = Math.max(0, currentScore - SNIFF_COST);
-    const ev: GameEventEffect = {
-      id: makeId('ev'),
-      type: 'sniff',
-      actorUid: action.actorUid,
-      cakeId: action.cakeId,
-      delta: -SNIFF_COST,
-      createdAt: serverNowMs,
-    };
-    const privResult: PrivateSniffResult = {
-      id: makeId('snf'),
-      cakeId: action.cakeId,
-      biteNumber: nextBiteNumber,
-      result: isBomb ? 'bomb' : 'clean',
-      createdAt: serverNowMs,
-    };
+      // Mark resolved and remove action immediately so duplicate listeners never re-process it
+      rememberResolvedAction(action.id);
+      await remove(actionRef);
 
-    await update(ref(database, `rooms/${code}`), {
-      [`game/scores/${action.actorUid}`]: newScore,
-      [`game/roundStats/${action.actorUid}/roundDelta`]: currentStat.roundDelta - SNIFF_COST,
-      'game/lastEvent': ev,
-      [`privateResults/${action.actorUid}`]: privResult,
-    });
-    return;
-  }
+      const [gameSnap, secretSnap] = await Promise.all([
+        get(ref(database, `rooms/${code}/game`)),
+        get(ref(database, `rooms/${code}/gameSecrets/cakes/${action.cakeId}`)),
+      ]);
 
-  // BITE action
-  if (isBomb) {
-    const newScore = Math.max(0, currentScore - BOMB_BITE_PENALTY);
-    const actualDelta = newScore - currentScore;
-    const ev: GameEventEffect = {
-      id: makeId('ev'),
-      type: 'bite_bomb',
-      actorUid: action.actorUid,
-      cakeId: action.cakeId,
-      delta: actualDelta,
-      createdAt: serverNowMs,
-    };
+      if (!gameSnap.exists()) return;
+      const game = gameSnap.val() as GameStateData;
+      if (game.phase !== 'playing') return;
 
-    await update(ref(database, `rooms/${code}/game`), {
-      [`cakes/${action.cakeId}/bitesLeft`]: 0,
-      [`cakes/${action.cakeId}/exploded`]: true,
-      [`scores/${action.actorUid}`]: newScore,
-      [`roundStats/${action.actorUid}`]: {
-        cleanBites: currentStat.cleanBites,
-        bombsHit: currentStat.bombsHit + 1,
-        roundDelta: currentStat.roundDelta + actualDelta,
-      },
-      lastEvent: ev,
-    });
-  } else {
-    const newScore = currentScore + CLEAN_BITE_POINTS;
-    const ev: GameEventEffect = {
-      id: makeId('ev'),
-      type: 'bite_clean',
-      actorUid: action.actorUid,
-      cakeId: action.cakeId,
-      delta: CLEAN_BITE_POINTS,
-      createdAt: serverNowMs,
-    };
+      const cake = game.cakes?.[action.cakeId];
+      if (!cake || cake.ownerUid !== action.actorUid || cake.exploded || cake.bitesLeft <= 0) {
+        return;
+      }
 
-    await update(ref(database, `rooms/${code}/game`), {
-      [`cakes/${action.cakeId}/bitesLeft`]: cake.bitesLeft - 1,
-      [`scores/${action.actorUid}`]: newScore,
-      [`roundStats/${action.actorUid}`]: {
-        cleanBites: currentStat.cleanBites + 1,
-        bombsHit: currentStat.bombsHit,
-        roundDelta: currentStat.roundDelta + CLEAN_BITE_POINTS,
-      },
-      lastEvent: ev,
-    });
-  }
+      const secret = (secretSnap.exists() ? secretSnap.val() : { bombBite: 0 }) as CakeSecret;
+      const nextBiteNumber = cake.maxBites - cake.bitesLeft + 1;
+      const isBomb = secret.bombBite === nextBiteNumber;
+      const currentScore = game.scores?.[action.actorUid] ?? 0;
+      const currentStat: RoundStatEntry = game.roundStats?.[action.actorUid] ?? {
+        cleanBites: 0,
+        bombsHit: 0,
+        roundDelta: 0,
+      };
+
+      if (action.type === 'sniff') {
+        if (currentScore < SNIFF_COST) return;
+        const newScore = Math.max(0, currentScore - SNIFF_COST);
+        const ev: GameEventEffect = {
+          id: makeId('ev'),
+          type: 'sniff',
+          actorUid: action.actorUid,
+          cakeId: action.cakeId,
+          delta: -SNIFF_COST,
+          createdAt: serverNowMs,
+        };
+        const privResult: PrivateSniffResult = {
+          id: makeId('snf'),
+          cakeId: action.cakeId,
+          biteNumber: nextBiteNumber,
+          result: isBomb ? 'bomb' : 'clean',
+          createdAt: serverNowMs,
+        };
+
+        await update(ref(database, `rooms/${code}`), {
+          [`game/scores/${action.actorUid}`]: newScore,
+          [`game/roundStats/${action.actorUid}/roundDelta`]: currentStat.roundDelta - SNIFF_COST,
+          'game/lastEvent': ev,
+          [`privateResults/${action.actorUid}`]: privResult,
+        });
+        return;
+      }
+
+      // BITE action (strictly 1 bite per action: 3 -> 2 -> 1 -> 0)
+      if (isBomb) {
+        const newScore = Math.max(0, currentScore - BOMB_BITE_PENALTY);
+        const actualDelta = newScore - currentScore;
+        const ev: GameEventEffect = {
+          id: makeId('ev'),
+          type: 'bite_bomb',
+          actorUid: action.actorUid,
+          cakeId: action.cakeId,
+          delta: actualDelta,
+          createdAt: serverNowMs,
+        };
+
+        await update(ref(database, `rooms/${code}/game`), {
+          [`cakes/${action.cakeId}/bitesLeft`]: 0,
+          [`cakes/${action.cakeId}/exploded`]: true,
+          [`scores/${action.actorUid}`]: newScore,
+          [`roundStats/${action.actorUid}`]: {
+            cleanBites: currentStat.cleanBites,
+            bombsHit: currentStat.bombsHit + 1,
+            roundDelta: currentStat.roundDelta + actualDelta,
+          },
+          lastEvent: ev,
+        });
+      } else {
+        const nextBitesLeft = Math.max(0, cake.bitesLeft - 1);
+        const newScore = currentScore + CLEAN_BITE_POINTS;
+        const ev: GameEventEffect = {
+          id: makeId('ev'),
+          type: 'bite_clean',
+          actorUid: action.actorUid,
+          cakeId: action.cakeId,
+          delta: CLEAN_BITE_POINTS,
+          createdAt: serverNowMs,
+        };
+
+        await update(ref(database, `rooms/${code}/game`), {
+          [`cakes/${action.cakeId}/bitesLeft`]: nextBitesLeft,
+          [`scores/${action.actorUid}`]: newScore,
+          [`roundStats/${action.actorUid}`]: {
+            cleanBites: currentStat.cleanBites + 1,
+            bombsHit: currentStat.bombsHit,
+            roundDelta: currentStat.roundDelta + CLEAN_BITE_POINTS,
+          },
+          lastEvent: ev,
+        });
+      }
+    } finally {
+      inFlightActionIds.delete(action.id);
+    }
+  });
+
+  actionQueue = run.catch(() => {});
+  await run;
 }
 
 /**
@@ -697,6 +749,77 @@ export async function respondSwapOffer(
     `Takas kabul edildi! Pastalar yer değiştirdi.`,
     serverNowMs,
   );
+}
+
+export async function directGiveCake(
+  code: string,
+  fromUid: string,
+  toUid: string,
+  cakeId: string,
+  serverNowMs: number,
+): Promise<boolean> {
+  const database = requireDb();
+  const cakeSnap = await get(ref(database, `rooms/${code}/game/cakes/${cakeId}`));
+  if (!cakeSnap.exists()) return false;
+  const cake = cakeSnap.val() as CakeItem;
+  if (cake.ownerUid !== fromUid || cake.exploded || cake.bitesLeft <= 0) return false;
+
+  const ev: GameEventEffect = {
+    id: makeId('ev'),
+    type: 'give',
+    actorUid: fromUid,
+    targetUid: toUid,
+    cakeId,
+    createdAt: serverNowMs,
+  };
+  await update(ref(database, `rooms/${code}/game`), {
+    [`cakes/${cakeId}/ownerUid`]: toUid,
+    lastEvent: ev,
+  });
+  return true;
+}
+
+export async function directSwapCakes(
+  code: string,
+  fromUid: string,
+  fromCakeId: string,
+  toUid: string,
+  toCakeId: string,
+  serverNowMs: number,
+): Promise<boolean> {
+  const database = requireDb();
+  const [fromSnap, toSnap] = await Promise.all([
+    get(ref(database, `rooms/${code}/game/cakes/${fromCakeId}`)),
+    get(ref(database, `rooms/${code}/game/cakes/${toCakeId}`)),
+  ]);
+  if (!fromSnap.exists() || !toSnap.exists()) return false;
+  const fromCake = fromSnap.val() as CakeItem;
+  const toCake = toSnap.val() as CakeItem;
+  if (
+    fromCake.ownerUid !== fromUid ||
+    toCake.ownerUid !== toUid ||
+    fromCake.exploded ||
+    toCake.exploded ||
+    fromCake.bitesLeft <= 0 ||
+    toCake.bitesLeft <= 0
+  ) {
+    return false;
+  }
+
+  const ev: GameEventEffect = {
+    id: makeId('ev'),
+    type: 'swap',
+    actorUid: fromUid,
+    targetUid: toUid,
+    cakeId: fromCakeId,
+    createdAt: serverNowMs,
+  };
+  await update(ref(database, `rooms/${code}/game`), {
+    [`cakes/${fromCakeId}/ownerUid`]: toUid,
+    [`cakes/${toCakeId}/ownerUid`]: fromUid,
+    lastEvent: ev,
+  });
+  return true;
 }
 
 export async function hostPeekCakeNextBiteIsBomb(
