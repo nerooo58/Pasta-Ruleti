@@ -4,6 +4,7 @@ import {
   push,
   ref,
   remove,
+  runTransaction,
   set,
   update,
   type Unsubscribe,
@@ -13,6 +14,7 @@ import type { RoomPlayer } from '../firebase/roomService';
 import {
   BOMB_BITE_PENALTY,
   CAKE_MAX_BITES,
+  CENTER_CAKE_OWNER,
   CLEAN_BITE_POINTS,
   COUNTDOWN_SECONDS,
   getRoundDurationSeconds,
@@ -103,13 +105,23 @@ function buildRoundCakesAndSecrets(
     };
   });
 
-  // Cryptographically unbiased double-shuffle so EVERY single round (1..5)
-  // assigns bombs completely freshly and independently.
-  // For 4 players: EXACTLY 2 bomb cakes and 2 clean cakes.
-  // For 3 players: 2 bomb, 1 clean. For 2 players: 1 bomb, 1 clean.
+  // Extra shared cake right in the center of the table (5 cakes total for 4 players)
+  const centerCakeId = `c_r${round}_center_${secureRandomInt(1_000_000).toString(36)}`;
+  ids.push(centerCakeId);
+  cakes[centerCakeId] = {
+    id: centerCakeId,
+    ownerUid: CENTER_CAKE_OWNER,
+    bitesLeft: CAKE_MAX_BITES,
+    maxBites: CAKE_MAX_BITES,
+    exploded: false,
+    createdAt: nowMs + 1,
+  };
+
+  // Cryptographically unbiased double-shuffle across ALL cakes (including center cake)
+  // so 2 bombs are placed completely randomly out of all cakes every round.
   const shuffled = secureShuffle(secureShuffle(ids));
 
-  const bombCount = shuffled.length === 0 ? 0 : Math.min(shuffled.length, Math.ceil(shuffled.length / 2));
+  const bombCount = shuffled.length === 0 ? 0 : Math.min(2, shuffled.length);
   shuffled.forEach((cakeId, idx) => {
     if (idx < bombCount) {
       // Strictly ONE random bite (1, 2, or 3) contains the bomb — never all bites.
@@ -510,7 +522,15 @@ export async function hostResolveRoundTimeout(
 
   const eliminated = game.eliminatedUids ?? {};
   Object.values(updatedCakes).forEach((cake) => {
-    if (cake.exploded || cake.bitesLeft <= 0 || eliminated[cake.ownerUid]) return;
+    if (
+      cake.exploded ||
+      cake.bitesLeft <= 0 ||
+      cake.ownerUid === CENTER_CAKE_OWNER ||
+      eliminated[cake.ownerUid]
+    ) {
+      return;
+    }
+
     const secret = secrets[cake.id] ?? { bombBite: 0 };
     const startBite = cake.maxBites - cake.bitesLeft + 1;
     let score = updatedScores[cake.ownerUid] ?? 0;
@@ -904,6 +924,88 @@ export async function directSwapCakes(
     lastEvent: ev,
   });
   return true;
+}
+
+/**
+ * Atomically take the shared center cake (if player has no cakes) or swap
+ * the player's selected cake with the center cake.
+ */
+export async function takeOrSwapCenterCake(
+  code: string,
+  actorUid: string,
+  myCakeId: string | null,
+  serverNowMs: number,
+): Promise<'taken' | 'swapped' | 'unavailable'> {
+  const database = requireDb();
+  const gameSnap = await get(ref(database, `rooms/${code}/game`));
+  if (!gameSnap.exists()) return 'unavailable';
+  const game = gameSnap.val() as GameStateData;
+  if (game.phase !== 'playing') return 'unavailable';
+  if (game.eliminatedUids?.[actorUid]) return 'unavailable';
+
+  let outcome: 'taken' | 'swapped' | 'unavailable' = 'unavailable';
+  let ev: GameEventEffect | null = null;
+
+  const txResult = await runTransaction(
+    ref(database, `rooms/${code}/game/cakes`),
+    (current: Record<string, CakeItem> | null) => {
+      if (!current) return current;
+      const cakes = { ...current };
+      const centerCake = Object.values(cakes).find(
+        (c) => c.ownerUid === CENTER_CAKE_OWNER && !c.exploded && c.bitesLeft > 0,
+      );
+      if (!centerCake) {
+        outcome = 'unavailable';
+        return; // abort transaction cleanly
+      }
+
+      const actorAliveCakes = Object.values(cakes)
+        .filter((c) => c.ownerUid === actorUid && !c.exploded && c.bitesLeft > 0)
+        .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+
+      if (actorAliveCakes.length === 0) {
+        outcome = 'taken';
+        ev = {
+          id: makeId('ev'),
+          type: 'give',
+          actorUid,
+          targetUid: CENTER_CAKE_OWNER,
+          cakeId: centerCake.id,
+          createdAt: serverNowMs,
+        };
+        cakes[centerCake.id] = { ...centerCake, ownerUid: actorUid };
+        return cakes;
+      }
+
+      const swapSource =
+        (myCakeId ? actorAliveCakes.find((c) => c.id === myCakeId) : undefined) ??
+        actorAliveCakes[0];
+      if (!swapSource) {
+        outcome = 'unavailable';
+        return;
+      }
+
+      outcome = 'swapped';
+      ev = {
+        id: makeId('ev'),
+        type: 'swap',
+        actorUid,
+        targetUid: CENTER_CAKE_OWNER,
+        cakeId: centerCake.id,
+        createdAt: serverNowMs,
+      };
+      cakes[centerCake.id] = { ...centerCake, ownerUid: actorUid };
+      cakes[swapSource.id] = { ...swapSource, ownerUid: CENTER_CAKE_OWNER };
+      return cakes;
+    },
+  );
+
+  if (!txResult.committed || !ev) {
+    return 'unavailable';
+  }
+
+  await update(ref(database, `rooms/${code}/game`), { lastEvent: ev });
+  return outcome;
 }
 
 export async function hostPeekCakeNextBiteIsBomb(

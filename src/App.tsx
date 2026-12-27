@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { musicPlayer } from './audio/musicPlayer';
 import { soundFX } from './audio/soundEffects';
-import { GameScreen } from './components/GameScreen';
 import { LobbyScreen } from './components/LobbyScreen';
 import { MainMenu } from './components/MainMenu';
 import { SplashScreen } from './components/SplashScreen';
+
+const GameScreen = lazy(() =>
+  import('./components/GameScreen').then((m) => ({ default: m.GameScreen })),
+);
 
 type ActiveView = 'lobby' | 'game';
 
@@ -90,14 +93,16 @@ export default function App() {
     <div className="relative h-dvh w-screen overflow-hidden bg-black">
       {activeRoom ? (
         activeRoom.view === 'game' ? (
-          <GameScreen
-            roomCode={activeRoom.code}
-            currentUid={activeRoom.uid}
-            soundEnabled={soundEnabled}
-            onToggleSound={handleToggleSound}
-            onReturnToLobby={handleReturnToLobby}
-            onExitToMenu={handleExitToMenu}
-          />
+          <Suspense fallback={<div className="h-dvh w-screen bg-[#120A07]" />}>
+            <GameScreen
+              roomCode={activeRoom.code}
+              currentUid={activeRoom.uid}
+              soundEnabled={soundEnabled}
+              onToggleSound={handleToggleSound}
+              onReturnToLobby={handleReturnToLobby}
+              onExitToMenu={handleExitToMenu}
+            />
+          </Suspense>
         ) : (
           <LobbyScreen
             roomCode={activeRoom.code}

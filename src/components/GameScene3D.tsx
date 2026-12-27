@@ -11,7 +11,7 @@ import {
   type CakeMeshBundle,
   type ChefRig,
 } from '../game/kitchenBuilder';
-import type { CakeItem } from '../game/types';
+import { CENTER_CAKE_OWNER, type CakeItem } from '../game/types';
 
 export interface ExplosionTrigger {
   id: string;
@@ -376,19 +376,40 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
     const container = mountRef.current;
     if (!container) return;
 
-    const isSoftwareGl = (() => {
+    const gpuProbe = (() => {
       const probe = document.createElement('canvas').getContext('webgl2');
-      if (!probe) return true;
+      if (!probe) return { gpu: '', isSoftwareGl: true };
       const ext = probe.getExtension('WEBGL_debug_renderer_info');
       const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
-      const gpu = String(probe.getParameter(param));
+      const gpu = String(probe.getParameter(param) ?? '');
       probe.getExtension('WEBGL_lose_context')?.loseContext();
-      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      const isSw = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      return { gpu, isSoftwareGl: isSw };
     })();
+    const { gpu: gpuRenderer, isSoftwareGl } = gpuProbe;
     const deviceMem = (navigator as unknown as { deviceMemory?: number }).deviceMemory ?? 4;
     const hwCores = navigator.hardwareConcurrency ?? 8;
+    const isMali = /\bMali\b/i.test(gpuRenderer);
+    const isAndroid = /Android/i.test(navigator.userAgent);
+    const isBudgetGpu =
+      /\b(Mali-(4\d\d|T\d\d\d|G31|G51|G52|G57)|Adreno\s*(3\d\d|4\d\d|50[0-9]|610|612)|PowerVR|IMG|VideoCore|Vivante|SwiftShader|llvmpipe|softpipe)/i.test(
+        gpuRenderer,
+      );
+    // Ultra-low tier covers 2GB RAM tablets & classic/entry Mali GPUs even if octa-core hides deviceMemory!
+    const isUltraLowGpu =
+      isSoftwareGl ||
+      deviceMem <= 2.5 ||
+      /Mali-(4\d\d|T\d\d\d|G31|G51|G52|G57)|Adreno\s*(3\d\d|4\d\d|50[0-9])|PowerVR/i.test(
+        gpuRenderer,
+      ) ||
+      (isMali && (deviceMem <= 4 || hwCores <= 6)) ||
+      (isAndroid && deviceMem <= 3);
     const isLowMemory =
-      deviceMem <= 3 || hwCores <= 4 || /Android\s+[5-9]\./i.test(navigator.userAgent);
+      isUltraLowGpu ||
+      isBudgetGpu ||
+      deviceMem <= 3 ||
+      hwCores <= 4 ||
+      /Android\s+[5-9]\./i.test(navigator.userAgent);
 
     // Moody dark bakery atmosphere — one grand lamp above the table reveals players & cakes clearly
     // while walls and kitchen corners stay noticeably darker and dramatic.
@@ -396,11 +417,11 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
     scene.background = new THREE.Color(0x0b0705);
     scene.fog = new THREE.FogExp2(0x0b0705, 0.168);
 
-    const width = container.clientWidth || window.innerWidth;
-    const height = container.clientHeight || window.innerHeight;
+    let viewW = container.clientWidth || window.innerWidth;
+    let viewH = container.clientHeight || window.innerHeight;
     // Near plane 0.18 (vs 0.08) more than doubles 16-bit depth-buffer precision on mobile tablets,
     // eliminating z-fighting and meshes bleeding into each other.
-    const camera = new THREE.PerspectiveCamera(58, width / height, 0.18, 20);
+    const camera = new THREE.PerspectiveCamera(58, viewW / viewH, 0.18, 20);
     const BASE_CAM_X = 0;
     const BASE_CAM_Y = 1.48;
     const BASE_CAM_Z = 1.82;
@@ -410,23 +431,27 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
     // and geometry clipping/z-fighting on 2GB RAM Android tablet GPUs!
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl && !isLowMemory,
-      powerPreference: isLowMemory ? 'default' : 'high-performance',
+      powerPreference: isLowMemory ? 'low-power' : 'high-performance',
       precision: 'highp',
       stencil: false,
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.14;
-    let activePixelRatio =
-      isSoftwareGl || isLowMemory ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
+    renderer.toneMappingExposure = isUltraLowGpu ? 1.18 : 1.14;
+    let activePixelRatio = isUltraLowGpu
+      ? 0.68
+      : isLowMemory
+        ? 0.84
+        : Math.min(window.devicePixelRatio || 1, 1.5);
     renderer.setPixelRatio(activePixelRatio);
-    renderer.setSize(width, height);
-    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.setSize(viewW, viewH);
+    // Disable dynamic shadow-map pass on ultra-low Mali/2GB RAM tablets (soft baked contact discs stay crisp!)
+    renderer.shadowMap.enabled = !isSoftwareGl && !isUltraLowGpu;
     // Never use BasicShadowMap (causes harsh square pixel blocks). PCFShadowMap gives soft edges even on tablets.
     renderer.shadowMap.type = isLowMemory ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     container.appendChild(renderer.domElement);
 
-    // On 2GB RAM tablets, skip allocating the heavy PMREM float cubemap to save VRAM & ~500ms load time.
+    // On 2GB RAM / Mali tablets, skip allocating the heavy PMREM float cubemap to save VRAM & ~500ms load time.
     let envTarget: THREE.WebGLRenderTarget | null = null;
     if (!isLowMemory) {
       const pmremGenerator = new THREE.PMREMGenerator(renderer);
@@ -437,32 +462,57 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
     }
 
     // Warm bakery bounce fill so shadows stay rich instead of pitch black and silhouettes read cleanly
-    const hemi = new THREE.HemisphereLight(0xffe9c8, 0x3d281b, isLowMemory ? 0.56 : 0.42);
+    const hemi = new THREE.HemisphereLight(
+      0xffe9c8,
+      0x3d281b,
+      isUltraLowGpu ? 0.82 : isLowMemory ? 0.58 : 0.42,
+    );
     scene.add(hemi);
 
     // Lightweight non-shadow warm bounce light in front of camera so the player's own cake gleams clearly
-    const frontFill = new THREE.PointLight(0xffdfb2, 3.0, 4.6, 1.65);
-    frontFill.position.set(0, 1.38, 1.62);
-    scene.add(frontFill);
+    // (skipped on ultra-low Mali GPUs where the single repositioned PointLight covers both table & front cake)
+    if (!isUltraLowGpu) {
+      const frontFill = new THREE.PointLight(0xffdfb2, 3.0, 4.6, 1.65);
+      frontFill.position.set(0, 1.38, 1.62);
+      scene.add(frontFill);
+    }
 
     propsRef.current.onLoadProgress?.(28, 'Mutfak ve masa kuruluyor...');
 
-    // Build moody closed bakery kitchen & shared PBR asset bank
+    // Build moody closed bakery kitchen & shared PBR asset bank (lowSpec skips clearcoat & bumpMaps on Mali!)
     const maxAniso = isLowMemory ? 1 : Math.min(4, renderer.capabilities.getMaxAnisotropy());
-    const kitchen = buildBakeryKitchen(maxAniso);
+    const kitchen = buildBakeryKitchen(maxAniso, isLowMemory);
     scene.add(kitchen.group);
 
-    // ONE grand centered overhead dome lamp lighting the table & all players (1024 shadow map keeps edges crisp)
-    const shadowSize = 1024;
-    const centerLamp = buildCenterTableLamp(kitchen.assets, !isSoftwareGl, shadowSize);
+    // ONE grand centered overhead dome lamp lighting the table & all players
+    const shadowSize = isLowMemory ? 512 : 1024;
+    const centerLamp = buildCenterTableLamp(
+      kitchen.assets,
+      !isSoftwareGl && !isUltraLowGpu,
+      shadowSize,
+    );
+    if (isUltraLowGpu) {
+      // Remove SpotLight cone math on ultra-low Mali GPUs; brighten & shift PointLight forward slightly
+      // so the entire table, all chefs, and the front cake shine brightly with just 2 lights total!
+      centerLamp.group.remove(centerLamp.spotLight);
+      centerLamp.spotLight.intensity = 0;
+      centerLamp.baseSpotIntensity = 0;
+      centerLamp.fillPoint.position.set(0, 1.92, 0.36);
+      centerLamp.fillPoint.distance = 7.4;
+      centerLamp.fillPoint.decay = 1.35;
+      centerLamp.baseFillIntensity = 15.8;
+      centerLamp.fillPoint.intensity = 15.8;
+    }
     scene.add(centerLamp.group);
 
-    // Transient warm orange-red explosion flash light
-    const boomLight = new THREE.PointLight(0xff8428, 0, 8.2, 1.55);
-    boomLight.position.set(0, 1.15, 0);
-    scene.add(boomLight);
+    // Transient warm orange-red explosion flash light (omitted on low-memory tablets to keep fragment shaders lean)
+    const boomLight = isLowMemory ? null : new THREE.PointLight(0xff8428, 0, 8.2, 1.55);
+    if (boomLight) {
+      boomLight.position.set(0, 1.15, 0);
+      scene.add(boomLight);
+    }
 
-    // On low-memory tablets, update shadow maps every 2nd frame to halve shadow-pass GPU load
+    // On low-memory tablets, update shadow maps every 4th frame to slash shadow-pass GPU load
     if (isLowMemory && renderer.shadowMap.enabled) {
       renderer.shadowMap.autoUpdate = false;
       renderer.shadowMap.needsUpdate = true;
@@ -529,29 +579,50 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
     const chefEntries = new Map<string, ChefEntry>();
     const cakeEntries = new Map<string, CakeMeshBundle>();
 
-    // Floating warm golden dust motes right inside the single central lamp cone
-    const moteGeo = new THREE.SphereGeometry(0.012, 4, 4);
-    const moteMat = new THREE.MeshBasicMaterial({
-      color: 0xffdf9a,
-      transparent: true,
-      opacity: 0.48,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    const motes = Array.from({ length: 18 }, (_, i) => {
-      const m = new THREE.Mesh(moteGeo, moteMat);
-      const a = (i / 18) * Math.PI * 2;
-      const r = 0.25 + (i % 5) * 0.3;
-      const bx = Math.cos(a) * r;
-      const by = 0.96 + (i % 4) * 0.35;
-      const bz = Math.sin(a) * r;
-      m.position.set(bx, by, bz);
-      fxGroup.add(m);
-      return { mesh: m, bx, by, bz, phase: i * 0.85, speed: 0.32 + (i % 4) * 0.12 };
-    });
-
     // Procedural explosion textures & fixed pre-allocated particle pools (zero GC on BOOM!)
-    const expTex = createExplosionTextures(isLowMemory ? 128 : 256);
+    const expTex = createExplosionTextures(isUltraLowGpu ? 96 : isLowMemory ? 128 : 256);
+
+    // Floating warm golden dust motes as a SINGLE Points draw call (omitted completely on ultra-low GPUs)
+    let moteGeo: THREE.BufferGeometry | null = null;
+    let moteMat: THREE.PointsMaterial | null = null;
+    let motePosAttr: THREE.BufferAttribute | null = null;
+    const moteCount = isUltraLowGpu ? 0 : isLowMemory ? 10 : 16;
+    const moteBase = new Float32Array(moteCount * 5); // bx, by, bz, phase, speed
+    if (moteCount > 0) {
+      const moteCoords = new Float32Array(moteCount * 3);
+      for (let i = 0; i < moteCount; i++) {
+        const a = (i / moteCount) * Math.PI * 2;
+        const r = 0.25 + (i % 5) * 0.3;
+        const bx = Math.cos(a) * r;
+        const by = 0.96 + (i % 4) * 0.35;
+        const bz = Math.sin(a) * r;
+        moteBase[i * 5] = bx;
+        moteBase[i * 5 + 1] = by;
+        moteBase[i * 5 + 2] = bz;
+        moteBase[i * 5 + 3] = i * 0.85;
+        moteBase[i * 5 + 4] = 0.32 + (i % 4) * 0.12;
+        moteCoords[i * 3] = bx;
+        moteCoords[i * 3 + 1] = by;
+        moteCoords[i * 3 + 2] = bz;
+      }
+      moteGeo = new THREE.BufferGeometry();
+      motePosAttr = new THREE.BufferAttribute(moteCoords, 3);
+      motePosAttr.setUsage(THREE.DynamicDrawUsage);
+      moteGeo.setAttribute('position', motePosAttr);
+      moteMat = new THREE.PointsMaterial({
+        size: 0.044,
+        map: expTex.emberTex,
+        color: 0xffdf9a,
+        transparent: true,
+        opacity: 0.54,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        sizeAttenuation: true,
+      });
+      const motePoints = new THREE.Points(moteGeo, moteMat);
+      motePoints.frustumCulled = false;
+      fxGroup.add(motePoints);
+    }
 
     const flashMat = new THREE.SpriteMaterial({
       map: expTex.flashTex,
@@ -600,10 +671,10 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
     let ring2Life = -1;
     const RING2_MAX_LIFE = 0.42;
 
-    const firePoolCount = isLowMemory ? 12 : 18;
-    const smokePoolCount = isLowMemory ? 20 : 30;
-    const chunkPoolCount = isLowMemory ? 18 : 28;
-    const emberPoolCount = isLowMemory ? 16 : 24;
+    const firePoolCount = isUltraLowGpu ? 8 : isLowMemory ? 10 : 18;
+    const smokePoolCount = isUltraLowGpu ? 12 : isLowMemory ? 16 : 30;
+    const chunkPoolCount = isUltraLowGpu ? 12 : isLowMemory ? 16 : 28;
+    const emberPoolCount = isUltraLowGpu ? 10 : isLowMemory ? 14 : 24;
 
     const firePool: FireParticle[] = Array.from({ length: firePoolCount }, () => {
       const mat = new THREE.SpriteMaterial({
@@ -661,11 +732,15 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
     });
 
     const chunkGeo = new THREE.DodecahedronGeometry(0.044, 0);
-    const chunkPinkMat = new THREE.MeshStandardMaterial({ color: 0xf48da9, roughness: 0.55 });
-    const chunkWhiteMat = new THREE.MeshStandardMaterial({ color: 0xfcf2e1, roughness: 0.56 });
-    const chunkSpongeMat = new THREE.MeshStandardMaterial({ color: 0xe6be7e, roughness: 0.8 });
-    const chunkBerryMat = new THREE.MeshStandardMaterial({ color: 0xc81f3f, roughness: 0.25 });
-    const chunkCharMat = new THREE.MeshStandardMaterial({ color: 0x261c18, roughness: 0.92 });
+    const makeChunkMat = (hex: number, rough: number) =>
+      isLowMemory
+        ? new THREE.MeshLambertMaterial({ color: hex })
+        : new THREE.MeshStandardMaterial({ color: hex, roughness: rough });
+    const chunkPinkMat = makeChunkMat(0xf48da9, 0.55);
+    const chunkWhiteMat = makeChunkMat(0xfcf2e1, 0.56);
+    const chunkSpongeMat = makeChunkMat(0xe6be7e, 0.8);
+    const chunkBerryMat = makeChunkMat(0xc81f3f, 0.25);
+    const chunkCharMat = makeChunkMat(0x261c18, 0.92);
     const chunkMats = [chunkCharMat, chunkPinkMat, chunkWhiteMat, chunkSpongeMat, chunkBerryMat];
     const chunkPool: ChunkParticle[] = Array.from({ length: chunkPoolCount }, (_, i) => {
       const mat = chunkMats[i % chunkMats.length];
@@ -744,8 +819,10 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
     };
 
     const spawnExplosionAt = (x: number, y: number, z: number) => {
-      boomLight.position.set(x, y + 0.45, z);
-      boomLight.intensity = 46;
+      if (boomLight) {
+        boomLight.position.set(x, y + 0.45, z);
+        boomLight.intensity = 46;
+      }
 
       // 1. Instant bright dual-layer starburst impact flash
       flashSprite.position.set(x, y + 0.2, z);
@@ -1080,9 +1157,13 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
       if (!container) return;
       const w = container.clientWidth || window.innerWidth;
       const h = container.clientHeight || window.innerHeight;
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
+      if (w !== viewW || h !== viewH) {
+        viewW = w;
+        viewH = h;
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      }
       cachedRect = renderer.domElement.getBoundingClientRect();
     };
     window.addEventListener('resize', handleResize);
@@ -1097,10 +1178,10 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
     let warmupFramesDone = 0;
     let lastTime = performance.now();
     const startTime = lastTime;
-    // Adaptive fillrate fallback: if a weak tablet GPU runs slowly, drop pixel ratio cleanly once
+    // Multi-step adaptive fillrate scaler: smoothly drops pixel ratio on slow Mali/tablet GPUs
     let emaDt = 0.016;
     let slowDuration = 0;
-    let downscaledOnce = false;
+    const minPixelRatio = isUltraLowGpu ? 0.5 : isLowMemory ? 0.58 : 0.75;
 
     function afterDraw(cb: () => void) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -1140,6 +1221,17 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
       entry.rig.applyCharLevel(0, 0);
     };
 
+    // Hoisted reusable containers to keep per-frame JS GC allocations at zero
+    const angleByUid = new Map<string, number>();
+    const validOpponentUids = new Set<string>();
+    const cakesByOwner = new Map<string, CakeItem[]>();
+    const cakeOwnerArrays: CakeItem[][] = [];
+    const validCakeIds = new Set<string>();
+    let lastCakesRef: Record<string, CakeItem> | null = null;
+    let lastPlayersRef: RoomPlayer[] | null = null;
+    let lastSelfUidSynced = '';
+    let lastActiveCakeSynced: string | null = null;
+
     const syncDynamicEntities = (elapsed: number, dt: number) => {
       const {
         players: list,
@@ -1150,8 +1242,9 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
         round: currentRound,
       } = propsRef.current;
 
+      const roundChanged = currentRound !== lastRoundTracked;
       // Reset charred/launched chefs cleanly back into their chairs at the start of every new round
-      if (currentRound !== lastRoundTracked) {
+      if (roundChanged) {
         lastRoundTracked = currentRound;
         chefEntries.forEach((entry) => resetChefPhysicsAndChar(entry));
         camLaunchY = 0;
@@ -1166,18 +1259,30 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
         clearSelfBody();
       }
 
-      // Subtle organic Edison filament flicker on the SINGLE central overhead table lamp
-      const lampFlicker =
-        0.965 + Math.sin(elapsed * 4.2) * 0.02 + Math.cos(elapsed * 9.3) * 0.015;
-      centerLamp.spotLight.intensity = centerLamp.baseSpotIntensity * lampFlicker;
-      centerLamp.fillPoint.intensity = centerLamp.baseFillIntensity * lampFlicker;
+      // Subtle organic Edison filament flicker on the central overhead table lamp (skipped on ultra-low GPUs)
+      if (!isUltraLowGpu) {
+        const lampFlicker =
+          0.965 + Math.sin(elapsed * 4.2) * 0.02 + Math.cos(elapsed * 9.3) * 0.015;
+        centerLamp.spotLight.intensity = centerLamp.baseSpotIntensity * lampFlicker;
+        centerLamp.fillPoint.intensity = centerLamp.baseFillIntensity * lampFlicker;
+      }
 
+      const rosterChanged =
+        list !== lastPlayersRef || selfUid !== lastSelfUidSynced || roundChanged;
+      const cakesDirty =
+        liveCakes !== lastCakesRef ||
+        activeCake !== lastActiveCakeSynced ||
+        rosterChanged ||
+        cakeEntries.size === 0;
+
+      const totalPlayers = list.length;
       const selfIdx = list.findIndex((p) => p.uid === selfUid);
-      const ordered = selfIdx >= 0 ? [...list.slice(selfIdx), ...list.slice(0, selfIdx)] : list;
-      const totalPlayers = ordered.length;
+      const startIdx = selfIdx >= 0 ? selfIdx : 0;
 
-      const angleByUid = new Map<string, number>();
-      const validOpponentUids = new Set<string>();
+      if (rosterChanged) {
+        angleByUid.clear();
+        validOpponentUids.clear();
+      }
 
       if (pendingReactionRef.current) {
         const react = pendingReactionRef.current;
@@ -1200,19 +1305,25 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
         }
       }
 
-      ordered.forEach((player, idx) => {
+      for (let idx = 0; idx < totalPlayers; idx++) {
+        const player = list[(startIdx + idx) % totalPlayers];
         const angle = getSeatAngle(idx, totalPlayers);
-        angleByUid.set(player.uid, angle);
+        if (rosterChanged) {
+          angleByUid.set(player.uid, angle);
+        }
 
         if (player.uid === selfUid) {
           selfColor = player.color;
-          return;
+          continue;
         }
-        validOpponentUids.add(player.uid);
+        if (rosterChanged) {
+          validOpponentUids.add(player.uid);
+        }
 
         const isBusy = Boolean(liveBusy[player.uid]);
         const isBot = Boolean(player.isBot);
         let entry = chefEntries.get(player.uid);
+        let rebuilt = false;
         if (
           !entry ||
           entry.color !== player.color ||
@@ -1220,6 +1331,7 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
           entry.busy !== isBusy ||
           entry.isBot !== isBot
         ) {
+          rebuilt = true;
           const prev = entry;
           if (prev) {
             chefsGroup.remove(prev.rig.group);
@@ -1262,13 +1374,15 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
           chefEntries.set(player.uid, entry);
         }
 
-        const seatRadius = 1.66;
-        entry.rig.group.position.set(
-          Math.sin(angle) * seatRadius,
-          0,
-          Math.cos(angle) * seatRadius,
-        );
-        entry.rig.group.lookAt(0, 0, 0);
+        if (rebuilt || rosterChanged) {
+          const seatRadius = 1.66;
+          entry.rig.group.position.set(
+            Math.sin(angle) * seatRadius,
+            0,
+            Math.cos(angle) * seatRadius,
+          );
+          entry.rig.group.lookAt(0, 0, 0);
+        }
 
         // Smooth charring + cooling ember glow
         if (entry.charLevel !== entry.charTarget || entry.emberGlow > 0.005) {
@@ -1496,47 +1610,92 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
         entry.rig.browR.position.y = browY;
         entry.rig.browL.rotation.z = browRot;
         entry.rig.browR.rotation.z = -browRot;
-      });
+      }
 
-      chefEntries.forEach((entry, uid) => {
-        if (!validOpponentUids.has(uid)) {
-          chefsGroup.remove(entry.rig.group);
-          disposeChefSubtree(entry.rig.group);
-          chefEntries.delete(uid);
-        }
-      });
-
-      // Group cakes by owner
-      const cakesByOwner = new Map<string, CakeItem[]>();
-      const validCakeIds = new Set<string>();
-      Object.values(liveCakes).forEach((cake) => {
-        validCakeIds.add(cake.id);
-        const arr = cakesByOwner.get(cake.ownerUid) ?? [];
-        arr.push(cake);
-        cakesByOwner.set(cake.ownerUid, arr);
-      });
-
-      cakesByOwner.forEach((ownerCakes, ownerUid) => {
-        ownerCakes.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
-        const seatAngle = angleByUid.get(ownerUid) ?? 0;
-
-        ownerCakes.forEach((cake, idx) => {
-          let bundle = cakeEntries.get(cake.id);
-          if (!bundle) {
-            bundle = buildCakeMesh(cake.id, kitchen.assets);
-            cakesGroup.add(bundle.root);
-            cakeEntries.set(cake.id, bundle);
+      if (rosterChanged) {
+        chefEntries.forEach((entry, uid) => {
+          if (!validOpponentUids.has(uid)) {
+            chefsGroup.remove(entry.rig.group);
+            disposeChefSubtree(entry.rig.group);
+            chefEntries.delete(uid);
           }
+        });
+        lastPlayersRef = list;
+        lastSelfUidSynced = selfUid;
+      }
 
-          const { x, z } = computeCakeWorldPos(seatAngle, idx, ownerCakes.length);
-          bundle.root.position.set(x, 0.78, z);
+      // Rebuild/sync cake layout & bite states ONLY when cakes/players/selection changed
+      if (cakesDirty) {
+        lastCakesRef = liveCakes;
+        lastActiveCakeSynced = activeCake;
+        let poolIdx = 0;
+        cakesByOwner.clear();
+        validCakeIds.clear();
 
-          const isSelected = ownerUid === selfUid && cake.id === activeCake;
-          bundle.updateVisualState(cake.bitesLeft, cake.exploded, isSelected);
+        for (const cakeId in liveCakes) {
+          const cake = liveCakes[cakeId];
+          validCakeIds.add(cake.id);
+          let arr = cakesByOwner.get(cake.ownerUid);
+          if (!arr) {
+            arr = cakeOwnerArrays[poolIdx];
+            if (!arr) {
+              arr = [];
+              cakeOwnerArrays.push(arr);
+            } else {
+              arr.length = 0;
+            }
+            poolIdx += 1;
+            cakesByOwner.set(cake.ownerUid, arr);
+          }
+          arr.push(cake);
+        }
 
-          if (bundle.bodyGroup.visible) {
-            bundle.bounceAmount = THREE.MathUtils.damp(bundle.bounceAmount, 0, 8.5, dt);
-            const sq = Math.sin(elapsed * 22 + idx) * bundle.bounceAmount;
+        cakesByOwner.forEach((ownerCakes, ownerUid) => {
+          ownerCakes.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+          const isCenterOwner = ownerUid === CENTER_CAKE_OWNER;
+          const seatAngle = isCenterOwner ? 0 : (angleByUid.get(ownerUid) ?? 0);
+
+          for (let idx = 0; idx < ownerCakes.length; idx++) {
+            const cake = ownerCakes[idx];
+            let bundle = cakeEntries.get(cake.id);
+            if (!bundle) {
+              bundle = buildCakeMesh(cake.id, kitchen.assets);
+              cakesGroup.add(bundle.root);
+              cakeEntries.set(cake.id, bundle);
+            }
+
+            const { x, z } = isCenterOwner
+              ? ownerCakes.length <= 1
+                ? { x: 0, z: 0 }
+                : { x: (idx - (ownerCakes.length - 1) / 2) * 0.38, z: 0 }
+              : computeCakeWorldPos(seatAngle, idx, ownerCakes.length);
+            bundle.root.position.set(x, 0.78, z);
+
+            const isSelected = ownerUid === selfUid && cake.id === activeCake;
+            bundle.updateVisualState(cake.bitesLeft, cake.exploded, isSelected);
+          }
+        });
+
+        cakeEntries.forEach((bundle, id) => {
+          if (!validCakeIds.has(id)) {
+            cakesGroup.remove(bundle.root);
+            (bundle.hitProxy.material as THREE.Material).dispose();
+            cakeEntries.delete(id);
+          }
+        });
+      }
+
+      // Per-frame cake bounce, selection halo & bomb fuse spark animation (zero allocations)
+      let cakeIdx = 0;
+      cakeEntries.forEach((bundle) => {
+        if (bundle.bodyGroup.visible && bundle.bounceAmount > 0.001) {
+          bundle.bounceAmount = THREE.MathUtils.damp(bundle.bounceAmount, 0, 8.5, dt);
+          if (bundle.bounceAmount <= 0.001) {
+            bundle.bounceAmount = 0;
+            const bs = bundle.baseScale;
+            bundle.bodyGroup.scale.set(bs, 0.86 + bs * 0.14, bs);
+          } else {
+            const sq = Math.sin(elapsed * 22 + cakeIdx) * bundle.bounceAmount;
             const bs = bundle.baseScale;
             bundle.bodyGroup.scale.set(
               bs * (1 + sq * 0.45),
@@ -1544,28 +1703,21 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
               bs * (1 + sq * 0.45),
             );
           }
-
-          if (bundle.glowRing.visible) {
-            const pulse = 1 + Math.sin(elapsed * 5.2) * 0.055;
-            bundle.glowRing.scale.set(pulse, pulse, 1);
-            bundle.glowRing.position.y = 0.018 + Math.sin(elapsed * 3.6) * 0.005;
-          }
-          if (bundle.sparkMesh.visible) {
-            const sp = 0.74 + Math.sin(elapsed * 22 + idx) * 0.36;
-            bundle.sparkMesh.scale.setScalar(sp);
-            bundle.sparkMesh.rotation.y = elapsed * 6.8;
-            bundle.sparkHalo.scale.setScalar(0.85 + Math.sin(elapsed * 18 + idx) * 0.25);
-            bundle.fuseMesh.rotation.z = Math.sin(elapsed * 9 + idx) * 0.045;
-          }
-        });
-      });
-
-      cakeEntries.forEach((bundle, id) => {
-        if (!validCakeIds.has(id)) {
-          cakesGroup.remove(bundle.root);
-          (bundle.hitProxy.material as THREE.Material).dispose();
-          cakeEntries.delete(id);
         }
+
+        if (bundle.glowRing.visible) {
+          const pulse = 1 + Math.sin(elapsed * 5.2) * 0.055;
+          bundle.glowRing.scale.set(pulse, pulse, 1);
+          bundle.glowRing.position.y = 0.018 + Math.sin(elapsed * 3.6) * 0.005;
+        }
+        if (bundle.sparkMesh.visible) {
+          const sp = 0.74 + Math.sin(elapsed * 22 + cakeIdx) * 0.36;
+          bundle.sparkMesh.scale.setScalar(sp);
+          bundle.sparkMesh.rotation.y = elapsed * 6.8;
+          bundle.sparkHalo.scale.setScalar(0.85 + Math.sin(elapsed * 18 + cakeIdx) * 0.25);
+          bundle.fuseMesh.rotation.z = Math.sin(elapsed * 9 + cakeIdx) * 0.045;
+        }
+        cakeIdx += 1;
       });
 
       // Handle bomb explosion trigger: layered fireball FX + launch & blacken bombed player!
@@ -1648,12 +1800,21 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
         });
       }
 
-      // Gently float golden dust motes right inside the single central overhead lamp cone
-      for (let i = 0; i < motes.length; i++) {
-        const m = motes[i];
-        m.mesh.position.x = m.bx + Math.sin(elapsed * m.speed + m.phase) * 0.14;
-        m.mesh.position.y = m.by + Math.cos(elapsed * m.speed * 0.8 + m.phase) * 0.1;
-        m.mesh.position.z = m.bz + Math.sin(elapsed * m.speed * 0.6 + m.phase * 1.3) * 0.12;
+      // Gently float golden dust motes in a single batched Points buffer (skipped on ultra-low GPUs)
+      if (motePosAttr) {
+        const arr = motePosAttr.array as Float32Array;
+        for (let i = 0; i < moteCount; i++) {
+          const b = i * 5;
+          const bx = moteBase[b];
+          const by = moteBase[b + 1];
+          const bz = moteBase[b + 2];
+          const phase = moteBase[b + 3];
+          const speed = moteBase[b + 4];
+          arr[i * 3] = bx + Math.sin(elapsed * speed + phase) * 0.14;
+          arr[i * 3 + 1] = by + Math.cos(elapsed * speed * 0.8 + phase) * 0.1;
+          arr[i * 3 + 2] = bz + Math.sin(elapsed * speed * 0.6 + phase * 1.3) * 0.12;
+        }
+        motePosAttr.needsUpdate = true;
       }
     };
 
@@ -1665,33 +1826,33 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
       lastTime = now;
       const elapsed = (now - startTime) / 1000;
 
-      if (!isSoftwareGl && !downscaledOnce && rawDt < 0.25) {
-        emaDt = emaDt * 0.92 + rawDt * 0.08;
-        if (emaDt > 0.055) {
+      if (!isSoftwareGl && activePixelRatio > minPixelRatio && rawDt < 0.25) {
+        emaDt = emaDt * 0.88 + rawDt * 0.12;
+        if (emaDt > (isLowMemory ? 0.036 : 0.044)) {
           slowDuration += dt;
-          if (slowDuration > 2.2) {
-            downscaledOnce = true;
-            activePixelRatio = Math.min(activePixelRatio, 0.78);
+          if (slowDuration > 0.75) {
+            slowDuration = 0;
+            activePixelRatio = Math.max(minPixelRatio, Number((activePixelRatio - 0.1).toFixed(2)));
             renderer.setPixelRatio(activePixelRatio);
-            const w = container.clientWidth || window.innerWidth;
-            const h = container.clientHeight || window.innerHeight;
-            renderer.setSize(w, h);
+            renderer.setSize(viewW, viewH);
           }
         } else {
-          slowDuration = Math.max(0, slowDuration - dt * 0.5);
+          slowDuration = Math.max(0, slowDuration - dt * 0.6);
         }
       }
 
       syncDynamicEntities(elapsed, dt);
 
       // Fade transient bomb explosion flash light smoothly with subtle flicker
-      if (boomLight.intensity > 0.05) {
-        boomLight.intensity = THREE.MathUtils.damp(boomLight.intensity, 0, 5.2, dt);
-        if (boomLight.intensity > 8) {
-          boomLight.intensity *= 0.94 + Math.random() * 0.1;
+      if (boomLight) {
+        if (boomLight.intensity > 0.05) {
+          boomLight.intensity = THREE.MathUtils.damp(boomLight.intensity, 0, 5.2, dt);
+          if (boomLight.intensity > 8) {
+            boomLight.intensity *= 0.94 + Math.random() * 0.1;
+          }
+        } else {
+          boomLight.intensity = 0;
         }
-      } else {
-        boomLight.intensity = 0;
       }
 
       // Starburst impact flash update
@@ -2059,11 +2220,11 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
         }
       }
 
-      // On low-end tablets, update shadow map every 3rd frame when calm (every frame during explosions or flight)
+      // On low-end tablets (non-ultra), update shadow map every 5th frame when calm (every frame during explosions or flight)
       frameCount += 1;
       if (isLowMemory && renderer.shadowMap.enabled) {
         renderer.shadowMap.needsUpdate =
-          frameCount % 3 === 0 || boomLight.intensity > 0.1 || selfPhysActive;
+          frameCount % 5 === 0 || (boomLight ? boomLight.intensity > 0.1 : false) || selfPhysActive;
       }
 
       renderer.render(scene, camera);
@@ -2162,8 +2323,8 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
       kitchen.dispose();
       envTarget?.dispose();
       expTex.dispose();
-      moteGeo.dispose();
-      moteMat.dispose();
+      moteGeo?.dispose();
+      moteMat?.dispose();
       flashMat.dispose();
       ringGeo.dispose();
       ringMat.dispose();

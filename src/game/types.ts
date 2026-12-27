@@ -10,7 +10,8 @@ export const SUMMARY_DURATION_SECONDS = 5;
 export const CAKE_MAX_BITES = 3;
 export const CLEAN_BITE_POINTS = 70;
 export const BOMB_BITE_PENALTY = 100;
-export const SNIFF_COST = 75;
+export const SNIFF_COST = 60;
+export const CENTER_CAKE_OWNER = '__center__';
 
 export type GamePhase = 'countdown' | 'playing' | 'round_summary' | 'finished';
 

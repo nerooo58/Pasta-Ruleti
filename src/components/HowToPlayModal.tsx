@@ -48,27 +48,27 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ isOpen, onClose 
           <li className="flex items-start gap-2.5">
             <span className="mt-0.5 inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-[#F29C2B]" />
             <span>
-              Masada <strong className="text-[#452714]">2 temiz pasta</strong> ve{' '}
-              <strong className="text-[#452714]">2 bomba pasta</strong> bulunur.
+              Masada oyuncuların önündekilerle birlikte ortadaki pasta dahil{' '}
+              <strong className="text-[#452714]">2 rastgele bomba pasta</strong> bulunur.
             </span>
           </li>
           <li className="flex items-start gap-2.5">
             <span className="mt-0.5 inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-[#41AC29]" />
             <span>
-              <strong className="text-[#452714]">Isırık Al:</strong> Temiz pasta çıkarsa{' '}
-              <strong className="text-[#2C8219]">+100 puan</strong> kazanırsın, bomba çıkarsa patlar.
+              <strong className="text-[#452714]">Isırık Al:</strong> Temiz ısırık{' '}
+              <strong className="text-[#2C8219]">+70 puan</strong> kazandırır, bomba çıkarsa patlar ve elenirsin.
             </span>
           </li>
           <li className="flex items-start gap-2.5">
             <span className="mt-0.5 inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-[#4CAEE8]" />
             <span>
-              <strong className="text-[#452714]">Pazarla / Takas:</strong> İstediğin oyuncuyla önündeki pastayı takas edebilirsin.
+              <strong className="text-[#452714]">Takas & Orta Pasta:</strong> Oyuncularla takas yapabilir veya ortadaki pastayla kendi pastanı değiştirebilir (elin boşsa ortayı alabilirsin).
             </span>
           </li>
           <li className="flex items-start gap-2.5">
             <span className="mt-0.5 inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-[#9D6CE0]" />
             <span>
-              <strong className="text-[#452714]">Kokla:</strong> Kokla hakkınla pastayı yemeden önce ipucu alabilirsin.{' '}
+              <strong className="text-[#452714]">Kokla (60p):</strong> Pastayı ısırmadan önce bir sonraki ısırığı kontrol edebilirsin.{' '}
               <strong className="text-[#452714]">5 tur</strong> sonunda en yüksek puanı toplayan kazanır.
             </span>
           </li>

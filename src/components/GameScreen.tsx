@@ -31,6 +31,7 @@ import {
   subscribeToGameState,
   subscribeToPrivateSniffResult,
   subscribeToServerTimeOffset,
+  takeOrSwapCenterCake,
 } from '../game/gameService';
 import {
   decideBotMove,
@@ -42,7 +43,13 @@ import {
   getBotProactiveMessage,
   type BotSniffMemo,
 } from '../game/botAI';
-import { getRoundDurationSeconds, SNIFF_COST, type CakeItem, type GameStateData } from '../game/types';
+import {
+  CENTER_CAKE_OWNER,
+  getRoundDurationSeconds,
+  SNIFF_COST,
+  type CakeItem,
+  type GameStateData,
+} from '../game/types';
 import { GameScene3D, type ExplosionTrigger, type ReactionTrigger } from './GameScene3D';
 import { NegotiationModal, PlayerPickerModal } from './NegotiationPanel';
 
@@ -375,9 +382,16 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     } else if (game.phase === 'playing') {
       const allCakes = Object.values(game.cakes ?? {});
       const eliminated = game.eliminatedUids ?? {};
-      const noneLeft =
-        allCakes.length > 0 &&
-        allCakes.every((c) => c.exploded || c.bitesLeft <= 0 || Boolean(eliminated[c.ownerUid]));
+      const anyAlivePlayer = players.some((p) => !eliminated[p.uid]);
+      const anyPlayableCake =
+        anyAlivePlayer &&
+        allCakes.some(
+          (c) =>
+            !c.exploded &&
+            c.bitesLeft > 0 &&
+            (c.ownerUid === CENTER_CAKE_OWNER || !eliminated[c.ownerUid]),
+        );
+      const noneLeft = allCakes.length > 0 && !anyPlayableCake;
       if (serverNow >= game.roundEndsAt) {
         const timeoutKey = `timeout_seq_${game.round}_${game.roundEndsAt}`;
         if (timeoutRunningKeyRef.current !== timeoutKey) {
@@ -402,7 +416,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
 
               const elimMap = g.eliminatedUids ?? {};
               const remaining = Object.values(g.cakes ?? {})
-                .filter((c) => !c.exploded && c.bitesLeft > 0 && !elimMap[c.ownerUid])
+                .filter((c) => !c.exploded && c.bitesLeft > 0 && c.ownerUid !== CENTER_CAKE_OWNER && !elimMap[c.ownerUid])
                 .sort(
                   (a, b) =>
                     a.ownerUid.localeCompare(b.ownerUid) ||
@@ -544,10 +558,27 @@ export const GameScreen: React.FC<GameScreenProps> = ({
         }
         if (now < nextAllowed) return;
 
-        const aliveCakes = allCakes.filter(
+        const botOwnedCakes = allCakes.filter(
           (c) => c.ownerUid === bot.uid && !c.exploded && c.bitesLeft > 0,
         );
-        if (aliveCakes.length === 0) {
+        const liveCenterCake =
+          allCakes.find((c) => c.ownerUid === CENTER_CAKE_OWNER && !c.exploded && c.bitesLeft > 0) ??
+          null;
+
+        // If bot has no cakes left, it can claim the shared center cake
+        if (botOwnedCakes.length === 0) {
+          if (liveCenterCake && timeLeftSec > 4) {
+            botNextActionRef.current[bot.uid] = now + 3200;
+            botBusyActingRef.current.add(bot.uid);
+            void (async () => {
+              try {
+                await takeOrSwapCenterCake(roomCode, bot.uid, null, serverNow);
+              } finally {
+                botBusyActingRef.current.delete(bot.uid);
+              }
+            })();
+            return;
+          }
           botNextActionRef.current[bot.uid] = now + 3500;
           return;
         }
@@ -560,17 +591,34 @@ export const GameScreen: React.FC<GameScreenProps> = ({
 
         const decision = decideBotMove({
           bot,
-          aliveCakes,
+          aliveCakes: botOwnedCakes,
           score: botScore,
           maxOtherScore,
           timeLeftSec,
           sniffMemo: botSniffMemoRef.current,
         });
 
-        // Proactive negotiation or cake gift: bots actively swap, bluff & hand off cakes!
-        const knowsBomb = Boolean(decision.knownBombCake);
-        const hasSpareCake = aliveCakes.length >= 2;
+        // If bot knows one of its cakes has a bomb and the center cake is untouched/available, swap with center
+        if (decision.knownBombCake && liveCenterCake && timeLeftSec > 5 && Math.random() < 0.45) {
+          botNextActionRef.current[bot.uid] = now + 3600;
+          botBusyActingRef.current.add(bot.uid);
+          const bombCakeId = decision.knownBombCake.id;
+          void (async () => {
+            try {
+              await takeOrSwapCenterCake(roomCode, bot.uid, bombCakeId, serverNow);
+            } finally {
+              botBusyActingRef.current.delete(bot.uid);
+            }
+          })();
+          return;
+        }
+
+        // Proactive negotiation or cake gift: bots actively swap, bluff & hand off their own cakes!
+        const ownedKnownBomb = decision.knownBombCake;
+        const knowsBomb = Boolean(ownedKnownBomb);
+        const hasSpareCake = botOwnedCakes.length >= 2;
         const canProactivelyTrade =
+          botOwnedCakes.length > 0 &&
           timeLeftSec > 10 &&
           now - botLastProactiveNegAtRef.current > (knowsBomb ? 8500 : 12500) &&
           (knowsBomb ? Math.random() < 0.78 : Math.random() < (hasSpareCake ? 0.42 : 0.28));
@@ -585,7 +633,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
           const target = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : null;
 
           if (target) {
-            const offerCake = decision.knownBombCake ?? aliveCakes[0];
+            const offerCake = ownedKnownBomb ?? botOwnedCakes[0];
             const targetCakes = allCakes.filter(
               (c) => c.ownerUid === target.uid && !c.exploded && c.bitesLeft > 0,
             );
@@ -886,8 +934,6 @@ export const GameScreen: React.FC<GameScreenProps> = ({
       });
       if (ev.actorUid === currentUid) {
         soundFX.playSniff();
-      } else {
-        showToast(`${actorName} pastasından kokladı.`, 'info');
       }
     } else if (ev.type === 'give' || ev.type === 'swap') {
       soundFX.playTradeBell();
@@ -897,22 +943,30 @@ export const GameScreen: React.FC<GameScreenProps> = ({
         actorUid: ev.actorUid,
         cakeId: ev.cakeId,
       });
-      const targetName = ev.targetUid
-        ? (players.find((p) => p.uid === ev.targetUid)?.name ?? 'Oyuncu')
-        : '';
-      showToast(
-        ev.type === 'swap'
-          ? targetName
-            ? `${actorName} ↔ ${targetName} pasta takas etti!`
-            : 'Pastalar takas edildi!'
-          : targetName
-            ? `${actorName}, ${targetName} adlı oyuncuya pasta verdi!`
-            : 'Pasta devredildi!',
-        'info',
-      );
+      if (ev.targetUid === CENTER_CAKE_OWNER) {
+        showToast(
+          ev.type === 'swap'
+            ? `${actorName} ortadaki pastayla takas yaptı!`
+            : `${actorName} ortadaki pastayı aldı!`,
+          'info',
+        );
+      } else {
+        const targetName = ev.targetUid
+          ? (players.find((p) => p.uid === ev.targetUid)?.name ?? 'Oyuncu')
+          : '';
+        showToast(
+          ev.type === 'swap'
+            ? targetName
+              ? `${actorName} ↔ ${targetName} pasta takas etti!`
+              : 'Pastalar takas edildi!'
+            : targetName
+              ? `${actorName}, ${targetName} adlı oyuncuya pasta verdi!`
+              : 'Pasta devredildi!',
+          'info',
+        );
+      }
     } else if (ev.type === 'timeout_resolve') {
       soundFX.playRoundEnd();
-      showToast('Süre doldu! Kalan pastalar yenildi.', 'info');
     }
   }, [game?.lastEvent, players, currentUid, showToast]);
 
@@ -1035,19 +1089,20 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     return out;
   }, [cakesMap]);
 
-  const myAliveCakes = aliveCakesByOwner[currentUid] ?? [];
+  const myOwnedCakes = aliveCakesByOwner[currentUid] ?? [];
+  const centerCake = (aliveCakesByOwner[CENTER_CAKE_OWNER] ?? [])[0] ?? null;
   const myScore = game?.scores?.[currentUid] ?? 0;
 
-  // Keep selectedCakeId pointing to a valid alive cake owned by self
+  // Keep selectedCakeId strictly pointing to a valid alive cake owned by self
   useEffect(() => {
-    if (myAliveCakes.length === 0) {
+    if (myOwnedCakes.length === 0) {
       setSelectedCakeId(null);
       return;
     }
-    if (!myAliveCakes.some((c) => c.id === selectedCakeId)) {
-      setSelectedCakeId(myAliveCakes[0].id);
+    if (!myOwnedCakes.some((c) => c.id === selectedCakeId)) {
+      setSelectedCakeId(myOwnedCakes[0].id);
     }
-  }, [myAliveCakes, selectedCakeId]);
+  }, [myOwnedCakes, selectedCakeId]);
 
   // Active negotiation session if current player is busy
   const activeNegId = busyMap[currentUid] ?? null;
@@ -1105,6 +1160,8 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     isTimeoutResolving;
   const canBite = !controlsLocked && Boolean(selectedCakeId);
   const canTrade = !controlsLocked && players.length >= 2;
+  const canCenterAction = !controlsLocked && Boolean(centerCake);
+  const hasOwnedCake = myOwnedCakes.length > 0;
   const canSniff = !controlsLocked && Boolean(selectedCakeId) && myScore >= SNIFF_COST;
 
   useEffect(() => {
@@ -1152,6 +1209,30 @@ export const GameScreen: React.FC<GameScreenProps> = ({
       setIsActing(false);
     }
   }, [canSniff, selectedCakeId, roomCode, isHost, currentUid, getServerNow, showToast]);
+
+  const handleCenterCakeAction = useCallback(async () => {
+    if (!canCenterAction || isActingRef.current) return;
+    isActingRef.current = true;
+    setIsActing(true);
+    try {
+      const result = await takeOrSwapCenterCake(
+        roomCode,
+        currentUid,
+        selectedCakeId,
+        getServerNow(),
+      );
+      if (result === 'unavailable') {
+        showToast('Ortadaki pasta artık müsait değil.', 'info');
+      } else {
+        soundFX.playTradeBell();
+      }
+    } catch {
+      showToast('Ortadaki pastayla işlem yapılamadı.', 'info');
+    } finally {
+      isActingRef.current = false;
+      setIsActing(false);
+    }
+  }, [canCenterAction, roomCode, currentUid, selectedCakeId, getServerNow, showToast]);
 
   const handleOpenTradePicker = useCallback(() => {
     if (!canTrade) return;
@@ -1206,6 +1287,14 @@ export const GameScreen: React.FC<GameScreenProps> = ({
         return;
       }
 
+      if (e.code === 'KeyC') {
+        if (canCenterAction && !pickerOpen) {
+          e.preventDefault();
+          void handleCenterCakeAction();
+        }
+        return;
+      }
+
       if (e.code === 'KeyK' || e.code === 'KeyF') {
         if (canSniff && !pickerOpen) {
           e.preventDefault();
@@ -1216,7 +1305,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
 
       if (['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code) && !activeSession) {
         const idx = Number(e.code.slice(5)) - 1;
-        const targetCake = myAliveCakes[idx];
+        const targetCake = myOwnedCakes[idx];
         if (targetCake) {
           soundFX.playClick();
           setSelectedCakeId(targetCake.id);
@@ -1236,11 +1325,13 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     onToggleSound,
     canBite,
     canTrade,
+    canCenterAction,
     canSniff,
     handleBite,
     handleSniff,
+    handleCenterCakeAction,
     handleOpenTradePicker,
-    myAliveCakes,
+    myOwnedCakes,
   ]);
 
   const handleSelectPartner = async (targetUid: string) => {
@@ -1560,34 +1651,54 @@ export const GameScreen: React.FC<GameScreenProps> = ({
         </div>
       )}
 
-      {/* === PRIVATE SNIFF RESULT BANNER (only visible to sniffer) === */}
+      {/* === PRIVATE SNIFF RESULT BANNER (only visible to sniffer, smoked-espresso HUD style) === */}
       {sniffBanner && (
-        <div className="pointer-events-none fixed top-20 left-1/2 z-30 -translate-x-1/2 sm:top-20">
+        <div
+          className={`pointer-events-none fixed left-1/2 z-30 -translate-x-1/2 ${
+            isTimeoutResolving ? 'top-21 sm:top-24' : 'top-12 sm:top-14'
+          }`}
+        >
           <div
-            className={`font-display rounded-2xl border-[3px] px-5 py-2 text-base font-bold shadow-[0_10px_24px_rgba(40,14,6,0.36)] sm:text-xl ${
+            className={`font-display flex items-center gap-2 rounded-full border px-4 py-1.5 text-sm font-bold tracking-wide shadow-[0_10px_28px_rgba(8,3,1,0.62)] sm:px-5 sm:text-base ${
               sniffBanner.result === 'bomb'
-                ? 'border-[#C9292E] bg-[#FFF0F1] text-[#B01F28]'
-                : 'border-[#2E911C] bg-[#EEFCEB] text-[#1F7012]'
+                ? 'border-[#E2534D]/80 bg-[#26110F]/94 text-[#FFD0C9]'
+                : 'border-[#56C240]/75 bg-[#152212]/94 text-[#C8FAC0]'
             }`}
           >
-            {sniffBanner.result === 'bomb' ? 'BOMBA 💣' : 'TEMİZ ✅'}
+            <span
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                sniffBanner.result === 'bomb' ? 'bg-[#FF6B63]' : 'bg-[#63E24D]'
+              }`}
+            />
+            <span>{sniffBanner.result === 'bomb' ? 'BOMBA' : 'TEMİZ'}</span>
           </div>
         </div>
       )}
 
-      {/* === ACTION TOAST === */}
+      {/* === ACTION TOAST (only explosions, points scored & trades/gifts — smoked-espresso & brass HUD) === */}
       {toast && !sniffBanner && (
-        <div className="pointer-events-none fixed top-20 left-1/2 z-25 -translate-x-1/2">
+        <div
+          className={`pointer-events-none fixed left-1/2 z-25 max-w-[calc(100vw-24px)] -translate-x-1/2 ${
+            isTimeoutResolving ? 'top-21 sm:top-24' : 'top-12 sm:top-14'
+          }`}
+        >
           <div
-            className={`font-body rounded-xl border-2 px-4 py-1 text-xs font-extrabold shadow-md sm:text-sm ${
+            className={`font-display flex items-center gap-2 rounded-full border px-3.5 py-1 text-[11px] font-bold tracking-wide whitespace-nowrap shadow-[0_8px_22px_rgba(8,3,1,0.58)] sm:px-4 sm:py-1.5 sm:text-xs ${
               toast.tone === 'bomb'
-                ? 'border-[#E06872] bg-[#FFF0F1]/95 text-[#A8202D]'
+                ? 'border-[#E2534D]/75 bg-[#25100E]/92 text-[#FFD4CE]'
                 : toast.tone === 'clean'
-                  ? 'border-[#7ECA72] bg-[#F0FCEB]/95 text-[#226E16]'
-                  : 'border-[#E0BF88] bg-[#FFF8EC]/95 text-[#663E20]'
+                  ? 'border-[#56C240]/65 bg-[#162113]/92 text-[#CFF9C2]'
+                  : 'border-[#E6C078]/60 bg-[#1B110C]/92 text-[#FFE5A8]'
             }`}
           >
-            {toast.text}
+            {toast.tone === 'bomb' ? (
+              <Flame className="h-3.5 w-3.5 shrink-0 text-[#FF7E61]" strokeWidth={2.5} />
+            ) : toast.tone === 'clean' ? (
+              <span className="h-2 w-2 shrink-0 rounded-full bg-[#62DE4B]" />
+            ) : (
+              <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 text-[#F2C349]" strokeWidth={2.4} />
+            )}
+            <span className="truncate">{toast.text}</span>
           </div>
         </div>
       )}
@@ -1601,10 +1712,10 @@ export const GameScreen: React.FC<GameScreenProps> = ({
           </div>
         )}
 
-        {/* Compact Cake Switcher when player holds 2+ cakes */}
-        {myAliveCakes.length > 1 && (
-          <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-[#E6C078]/35 bg-[#1B110C]/80 px-2 py-0.5 shadow-md">
-            {myAliveCakes.map((c, idx) => {
+        {/* Compact Cake Switcher when player owns 2+ cakes */}
+        {myOwnedCakes.length > 1 && (
+          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1 rounded-full border border-[#E6C078]/35 bg-[#1B110C]/80 px-2 py-0.5 shadow-md">
+            {myOwnedCakes.map((c, idx) => {
               const active = c.id === selectedCakeId;
               return (
                 <button
@@ -1620,21 +1731,21 @@ export const GameScreen: React.FC<GameScreenProps> = ({
                       : 'text-[#FFE2B8]/80 hover:bg-white/10'
                   }`}
                 >
-                  #{idx + 1} · {c.bitesLeft}/3
+                  #{idx + 1} · {c.bitesLeft}/{c.maxBites}
                 </button>
               );
             })}
           </div>
         )}
 
-        {/* Sleek single-pill dock with 3 compact buttons */}
-        <div className="pointer-events-auto flex flex-nowrap items-center justify-center gap-1.5 rounded-2xl border border-[#E6C078]/35 bg-[#180E0A]/78 p-1 shadow-[0_8px_22px_rgba(8,3,1,0.5)] sm:gap-2 sm:p-1.5">
+        {/* Sleek single-pill dock with 4 compact action buttons */}
+        <div className="pointer-events-auto flex flex-nowrap items-center justify-center gap-1 rounded-2xl border border-[#E6C078]/35 bg-[#180E0A]/78 p-1 shadow-[0_8px_22px_rgba(8,3,1,0.5)] sm:gap-2 sm:p-1.5">
           {/* 1. Isır (Emerald) */}
           <button
             type="button"
             disabled={!canBite}
             onClick={handleBite}
-            className={`font-display relative flex h-9 items-center justify-center gap-1.5 rounded-xl border-b-[2px] border-[#1A590E] bg-gradient-to-b from-[#4FC037] to-[#288216] px-3.5 text-sm font-bold whitespace-nowrap text-white transition-all duration-100 sm:h-10 sm:px-5 sm:text-[15px] ${
+            className={`font-display relative flex h-9 items-center justify-center gap-1 rounded-xl border-b-[2px] border-[#1A590E] bg-gradient-to-b from-[#4FC037] to-[#288216] px-2.5 text-xs font-bold whitespace-nowrap text-white transition-all duration-100 sm:h-10 sm:gap-1.5 sm:px-4 sm:text-[15px] ${
               canBite
                 ? 'cursor-pointer hover:brightness-110 active:translate-y-[1px] active:border-b-0'
                 : 'cursor-not-allowed opacity-40'
@@ -1652,12 +1763,12 @@ export const GameScreen: React.FC<GameScreenProps> = ({
             </kbd>
           </button>
 
-          {/* 2. Takas (Amber-Caramel) */}
+          {/* 2. Takas (Amber-Caramel — player-to-player trade) */}
           <button
             type="button"
             disabled={!canTrade}
             onClick={handleOpenTradePicker}
-            className={`font-display relative flex h-9 items-center justify-center gap-1.5 rounded-xl border-b-[2px] border-[#8D4104] bg-gradient-to-b from-[#F5A836] to-[#C8630B] px-3.5 text-sm font-bold whitespace-nowrap text-white transition-all duration-100 sm:h-10 sm:px-5 sm:text-[15px] ${
+            className={`font-display relative flex h-9 items-center justify-center gap-1 rounded-xl border-b-[2px] border-[#8D4104] bg-gradient-to-b from-[#F5A836] to-[#C8630B] px-2.5 text-xs font-bold whitespace-nowrap text-white transition-all duration-100 sm:h-10 sm:gap-1.5 sm:px-4 sm:text-[15px] ${
               canTrade
                 ? 'cursor-pointer hover:brightness-110 active:translate-y-[1px] active:border-b-0'
                 : 'cursor-not-allowed opacity-40'
@@ -1670,12 +1781,41 @@ export const GameScreen: React.FC<GameScreenProps> = ({
             </kbd>
           </button>
 
-          {/* 3. Kokla (Berry Rose with inline 75p cost) */}
+          {/* 3. Ortayı Al / Ortayla Takas (Golden Honey Brass — shared center cake) */}
+          <button
+            type="button"
+            disabled={!canCenterAction}
+            onClick={handleCenterCakeAction}
+            className={`font-display relative flex h-9 items-center justify-center gap-1 rounded-xl border-b-[2px] border-[#7D4D06] bg-gradient-to-b from-[#F2BD39] to-[#BE7A0A] px-2.5 text-xs font-bold whitespace-nowrap text-[#241304] transition-all duration-100 sm:h-10 sm:gap-1.5 sm:px-4 sm:text-[15px] ${
+              canCenterAction
+                ? 'cursor-pointer hover:brightness-110 active:translate-y-[1px] active:border-b-0'
+                : 'cursor-not-allowed opacity-40'
+            }`}
+          >
+            {hasOwnedCake ? (
+              <ArrowLeftRight className="h-3.5 w-3.5 opacity-90 sm:h-4 sm:w-4" strokeWidth={2.5} />
+            ) : (
+              <CakeSlice className="h-3.5 w-3.5 opacity-90 sm:h-4 sm:w-4" strokeWidth={2.5} />
+            )}
+            {hasOwnedCake ? (
+              <>
+                <span className="sm:hidden">Orta Takas</span>
+                <span className="hidden sm:inline">Ortayla Takas</span>
+              </>
+            ) : (
+              <span>Ortayı Al</span>
+            )}
+            <kbd className="hidden rounded bg-black/20 px-1 py-0.5 font-sans text-[9px] leading-none font-bold text-[#1E0F03] md:inline">
+              C
+            </kbd>
+          </button>
+
+          {/* 4. Kokla (Berry Rose with inline 60p cost) */}
           <button
             type="button"
             disabled={!canSniff}
             onClick={handleSniff}
-            className={`font-display relative flex h-9 items-center justify-center gap-1.5 rounded-xl border-b-[2px] border-[#8A1E47] bg-gradient-to-b from-[#EE6C9C] to-[#C42D62] px-3.5 text-sm font-bold whitespace-nowrap text-white transition-all duration-100 sm:h-10 sm:px-5 sm:text-[15px] ${
+            className={`font-display relative flex h-9 items-center justify-center gap-1 rounded-xl border-b-[2px] border-[#8A1E47] bg-gradient-to-b from-[#EE6C9C] to-[#C42D62] px-2.5 text-xs font-bold whitespace-nowrap text-white transition-all duration-100 sm:h-10 sm:gap-1.5 sm:px-4 sm:text-[15px] ${
               canSniff
                 ? 'cursor-pointer hover:brightness-110 active:translate-y-[1px] active:border-b-0'
                 : 'cursor-not-allowed opacity-40'
@@ -1684,7 +1824,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
             <Search className="h-3.5 w-3.5 opacity-90 sm:h-4 sm:w-4" strokeWidth={2.5} />
             <span>Kokla</span>
             <span className="rounded bg-black/25 px-1 py-0.5 font-sans text-[10px] leading-none font-extrabold tabular-nums">
-              75p
+              {SNIFF_COST}p
             </span>
             <kbd className="hidden rounded bg-black/25 px-1 py-0.5 font-sans text-[9px] leading-none font-bold md:inline">
               K
@@ -1712,7 +1852,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
           currentUid={currentUid}
           currentPlayerName={selfPlayer.name}
           partner={partnerPlayer}
-          myCakes={myAliveCakes}
+          myCakes={myOwnedCakes}
           partnerCakes={aliveCakesByOwner[partnerPlayer.uid] ?? []}
           onSendMessage={handleSendChat}
           onGiveCake={handleGiveCake}

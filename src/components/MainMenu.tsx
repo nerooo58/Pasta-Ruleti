@@ -186,8 +186,28 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       {/* 2D Atmospheric Lamp-Lit Bakery Kitchen + Dust Motes & Confetti */}
       <BakeryBackground animateConfetti={isVisible} />
 
-      {/* Top-right Sound & Help (?) Icon Buttons */}
+      {/* Top-right YouTube, Sound & Help (?) Icon Buttons */}
       <div className="absolute top-3 right-3 z-20 flex items-center gap-2.5 sm:top-5 sm:right-6 sm:gap-3">
+        <a
+          href="https://www.youtube.com/@palmwero"
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={() => soundFX.playClick()}
+          aria-label="YouTube Kanalım (@palmwero)"
+          title="YouTube Kanalım (@palmwero)"
+          className="relative flex h-11 w-11 cursor-pointer items-center justify-center rounded-full border-2 border-[#FFA2A2] bg-gradient-to-b from-[#FF5454] via-[#E11D25] to-[#A80D14] text-white shadow-[0_4px_0_#75080D,0_8px_18px_rgba(88,16,16,0.3)] transition-transform duration-150 hover:-translate-y-px hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E11D25] active:translate-y-[2px] active:shadow-[0_2px_0_#75080D,0_4px_10px_rgba(88,16,16,0.24)] sm:h-12 sm:w-12"
+        >
+          <span className="pointer-events-none absolute inset-x-2 top-1 h-1/3 rounded-full bg-white/40" />
+          <svg
+            viewBox="0 0 24 24"
+            className="relative h-5 w-5 sm:h-[22px] sm:w-[22px]"
+            aria-hidden="true"
+          >
+            <rect x="2" y="5" width="20" height="14" rx="4.2" fill="#FFFFFF" />
+            <path d="M10.2 9.1L15.8 12L10.2 14.9V9.1Z" fill="#D4131B" />
+          </svg>
+        </a>
+
         <button
           type="button"
           onClick={onToggleSound}
