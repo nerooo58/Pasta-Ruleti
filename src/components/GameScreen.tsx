@@ -34,14 +34,16 @@ import {
   takeOrSwapCenterCake,
 } from '../game/gameService';
 import {
-  decideBotMove,
   decideBotSwapResponse,
+  decideBotTurnAction,
+  ensureCakeMemory,
   getBotActionDelayMs,
   getBotChatReply,
   getBotGiftMessage,
   getBotGreeting,
   getBotProactiveMessage,
-  type BotSniffMemo,
+  pickRandom,
+  type BotCakeMemory,
 } from '../game/botAI';
 import {
   CENTER_CAKE_OWNER,
@@ -118,10 +120,27 @@ export const GameScreen: React.FC<GameScreenProps> = ({
   const hasConfirmedActiveRef = useRef(false);
   const waitingBounceTimerRef = useRef<number | null>(null);
   const botNextActionRef = useRef<Record<string, number>>({});
-  const botSniffMemoRef = useRef<Record<string, BotSniffMemo>>({});
+  const botMemoryRef = useRef<Record<string, Record<string, BotCakeMemory>>>({});
+  const botObservedEventIdRef = useRef<string | null>(null);
+  const botRecentSniffRef = useRef<Record<string, { cakeId: string; at: number }>>({});
   const botGreetedNegRef = useRef<Set<string>>(new Set());
   const botLastRepliedMsgRef = useRef<Record<string, string>>({});
   const botHandledOfferRef = useRef<Set<string>>(new Set());
+  const botNegMetaRef = useRef<
+    Record<
+      string,
+      {
+        openedAt: number;
+        lastActivityAt: number;
+        lastMsgCount: number;
+        lastOfferKey: string;
+        offeredInThisSession: boolean;
+        handledRejectedOfferId?: string;
+        completedTradeAt?: number;
+        closedQueued?: boolean;
+      }
+    >
+  >({});
   const botLastProactiveNegAtRef = useRef<number>(0);
   const botRoundRef = useRef<number>(0);
   const botTimersRef = useRef<Set<number>>(new Set());
@@ -502,22 +521,26 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     }
   }, [isHost, game, nowMs, players, roomCode]);
 
-  // Reset bot sniff memory when a new round begins
+  // Reset bot memory & negotiation trackers when a new round begins
   useEffect(() => {
     if (!game) return;
     if (botRoundRef.current !== game.round) {
       botRoundRef.current = game.round;
-      botSniffMemoRef.current = {};
+      botMemoryRef.current = {};
+      botObservedEventIdRef.current = null;
+      botRecentSniffRef.current = {};
       botNextActionRef.current = {};
       botGreetedNegRef.current.clear();
       botLastRepliedMsgRef.current = {};
       botHandledOfferRef.current.clear();
+      botNegMetaRef.current = {};
       botBusyActingRef.current.clear();
       botLastProactiveNegAtRef.current = Date.now() - 4000;
     }
   }, [game?.round]);
 
-  // Host-only upgraded Bot AI loop (4 personalities, sniff strategy, proactive bluff trades)
+  // Host-only Pro Bot AI loop: Bayesian bomb counting, per-bot private memory,
+  // center cake claiming/swapping, leader-targeted negotiations, and auto-closing stalls.
   useEffect(() => {
     if (!isHost) return;
 
@@ -527,6 +550,13 @@ export const GameScreen: React.FC<GameScreenProps> = ({
         fn();
       }, delayMs);
       botTimersRef.current.add(id);
+    };
+
+    const getBotMem = (botUid: string): Record<string, BotCakeMemory> => {
+      if (!botMemoryRef.current[botUid]) {
+        botMemoryRef.current[botUid] = {};
+      }
+      return botMemoryRef.current[botUid];
     };
 
     const interval = window.setInterval(() => {
@@ -544,7 +574,37 @@ export const GameScreen: React.FC<GameScreenProps> = ({
       const timeLeftSec = Math.max(0, (g.roundEndsAt - serverNow) / 1000);
       const busy = g.busyMap ?? {};
       const eliminated = g.eliminatedUids ?? {};
+      const scores = g.scores ?? {};
       const allCakes = Object.values(g.cakes ?? {});
+      const liveCenterCake =
+        allCakes.find((c) => c.ownerUid === CENTER_CAKE_OWNER && !c.exploded && c.bitesLeft > 0) ??
+        null;
+
+      // Passive public table observation: watch opponents' sniffs, bites, and suspicious swaps/gives
+      const lastEv = g.lastEvent;
+      if (lastEv && lastEv.id !== botObservedEventIdRef.current) {
+        botObservedEventIdRef.current = lastEv.id;
+        if (lastEv.type === 'sniff' && lastEv.cakeId) {
+          botRecentSniffRef.current[lastEv.actorUid] = { cakeId: lastEv.cakeId, at: now };
+        } else if (lastEv.type === 'bite_clean' && lastEv.cakeId) {
+          delete botRecentSniffRef.current[lastEv.actorUid];
+          bots.forEach((b) => {
+            const mem = botMemoryRef.current[b.uid]?.[lastEv.cakeId!];
+            if (mem) mem.suspiciousFromOpponent = false;
+          });
+        } else if (lastEv.type === 'swap' || lastEv.type === 'give') {
+          const sniffed = botRecentSniffRef.current[lastEv.actorUid];
+          if (sniffed && now - sniffed.at < 25000 && (!lastEv.cakeId || lastEv.cakeId === sniffed.cakeId)) {
+            // Actor sniffed that cake and then passed/swapped instead of eating it — flag suspicion for bots!
+            bots.forEach((b) => {
+              if (b.uid === lastEv.actorUid) return;
+              const mem = ensureCakeMemory(getBotMem(b.uid), sniffed.cakeId);
+              mem.suspiciousFromOpponent = true;
+            });
+            delete botRecentSniffRef.current[lastEv.actorUid];
+          }
+        }
+      }
 
       bots.forEach((bot) => {
         if (eliminated[bot.uid]) return;
@@ -553,7 +613,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
 
         const nextAllowed = botNextActionRef.current[bot.uid] ?? 0;
         if (nextAllowed === 0) {
-          botNextActionRef.current[bot.uid] = now + 1800 + Math.random() * 2400;
+          botNextActionRef.current[bot.uid] = now + 350 + Math.random() * 550;
           return;
         }
         if (now < nextAllowed) return;
@@ -561,51 +621,40 @@ export const GameScreen: React.FC<GameScreenProps> = ({
         const botOwnedCakes = allCakes.filter(
           (c) => c.ownerUid === bot.uid && !c.exploded && c.bitesLeft > 0,
         );
-        const liveCenterCake =
-          allCakes.find((c) => c.ownerUid === CENTER_CAKE_OWNER && !c.exploded && c.bitesLeft > 0) ??
-          null;
-
-        // If bot has no cakes left, it can claim the shared center cake
-        if (botOwnedCakes.length === 0) {
-          if (liveCenterCake && timeLeftSec > 4) {
-            botNextActionRef.current[bot.uid] = now + 3200;
-            botBusyActingRef.current.add(bot.uid);
-            void (async () => {
-              try {
-                await takeOrSwapCenterCake(roomCode, bot.uid, null, serverNow);
-              } finally {
-                botBusyActingRef.current.delete(bot.uid);
-              }
-            })();
-            return;
-          }
-          botNextActionRef.current[bot.uid] = now + 3500;
-          return;
-        }
-
-        const botScore = g.scores?.[bot.uid] ?? 0;
+        const botScore = scores[bot.uid] ?? 0;
         const maxOtherScore = plist.reduce((max, p) => {
           if (p.uid === bot.uid) return max;
-          return Math.max(max, g.scores?.[p.uid] ?? 0);
+          return Math.max(max, scores[p.uid] ?? 0);
         }, 0);
 
-        const decision = decideBotMove({
+        const availableRivals = plist.filter(
+          (p) => p.uid !== bot.uid && !busy[p.uid] && !eliminated[p.uid],
+        );
+        const botMem = getBotMem(bot.uid);
+        const allowProactiveTrade = now - botLastProactiveNegAtRef.current > 2800;
+
+        const decision = decideBotTurnAction({
           bot,
           aliveCakes: botOwnedCakes,
+          allCakes,
+          centerCake: liveCenterCake,
+          availableRivals,
+          scores,
           score: botScore,
           maxOtherScore,
           timeLeftSec,
-          sniffMemo: botSniffMemoRef.current,
+          botMemory: botMem,
+          allowProactiveTrade,
         });
 
-        // If bot knows one of its cakes has a bomb and the center cake is untouched/available, swap with center
-        if (decision.knownBombCake && liveCenterCake && timeLeftSec > 5 && Math.random() < 0.45) {
-          botNextActionRef.current[bot.uid] = now + 3600;
+        botNextActionRef.current[bot.uid] = now + getBotActionDelayMs(bot, timeLeftSec);
+
+        if (decision.action === 'take_center') {
+          if (!liveCenterCake) return;
           botBusyActingRef.current.add(bot.uid);
-          const bombCakeId = decision.knownBombCake.id;
           void (async () => {
             try {
-              await takeOrSwapCenterCake(roomCode, bot.uid, bombCakeId, serverNow);
+              await takeOrSwapCenterCake(roomCode, bot.uid, null, serverNow);
             } finally {
               botBusyActingRef.current.delete(bot.uid);
             }
@@ -613,45 +662,54 @@ export const GameScreen: React.FC<GameScreenProps> = ({
           return;
         }
 
-        // Proactive negotiation or cake gift: bots actively swap, bluff & hand off their own cakes!
-        const ownedKnownBomb = decision.knownBombCake;
-        const knowsBomb = Boolean(ownedKnownBomb);
-        const hasSpareCake = botOwnedCakes.length >= 2;
-        const canProactivelyTrade =
-          botOwnedCakes.length > 0 &&
-          timeLeftSec > 10 &&
-          now - botLastProactiveNegAtRef.current > (knowsBomb ? 8500 : 12500) &&
-          (knowsBomb ? Math.random() < 0.78 : Math.random() < (hasSpareCake ? 0.42 : 0.28));
+        if (decision.action === 'swap_center' && decision.cake && liveCenterCake) {
+          const cakeToDump = decision.cake;
+          if (decision.knownBombCake?.id === cakeToDump.id) {
+            ensureCakeMemory(botMem, cakeToDump.id).dumpedByMe = true;
+          }
+          botBusyActingRef.current.add(bot.uid);
+          void (async () => {
+            try {
+              await takeOrSwapCenterCake(roomCode, bot.uid, cakeToDump.id, serverNow);
+            } finally {
+              botBusyActingRef.current.delete(bot.uid);
+            }
+          })();
+          return;
+        }
 
-        if (canProactivelyTrade) {
-          const availableTargets = plist.filter(
-            (p) => p.uid !== bot.uid && !busy[p.uid] && !eliminated[p.uid],
-          );
-          // Prefer human player when available, otherwise trade/give with another bot
-          const humanTargets = availableTargets.filter((p) => !p.isBot);
-          const pool = humanTargets.length > 0 && Math.random() < 0.72 ? humanTargets : availableTargets;
-          const target = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : null;
+        if (decision.action === 'proactive_trade' && decision.cake && decision.targetUid) {
+          const target = plist.find((p) => p.uid === decision.targetUid);
+          if (!target || busy[target.uid] || eliminated[target.uid]) return;
+          const offerCake = decision.cake;
+          const targetCake = decision.targetCake ?? null;
+          const knowsBomb = decision.knownBombCake?.id === offerCake.id;
+          const shouldGiveInsteadOfSwap = Boolean(decision.preferGive || !targetCake);
 
-          if (target) {
-            const offerCake = ownedKnownBomb ?? botOwnedCakes[0];
-            const targetCakes = allCakes.filter(
-              (c) => c.ownerUid === target.uid && !c.exploded && c.bitesLeft > 0,
-            );
-            const targetCake = targetCakes[0];
-            const shouldGiveInsteadOfSwap =
-              !targetCake || (knowsBomb && (hasSpareCake || Math.random() < 0.32)) || (hasSpareCake && Math.random() < 0.45);
+          botLastProactiveNegAtRef.current = now;
+          botNextActionRef.current[bot.uid] = now + 1450;
+          botBusyActingRef.current.add(bot.uid);
 
-            botLastProactiveNegAtRef.current = now;
-            botNextActionRef.current[bot.uid] = now + 4200;
-            botBusyActingRef.current.add(bot.uid);
-
-            if (target.isBot) {
-              // Instant lively bot-to-bot give or swap right on the 3D table
-              void (async () => {
-                try {
-                  if (shouldGiveInsteadOfSwap) {
-                    await directGiveCake(roomCode, bot.uid, target.uid, offerCake.id, serverNow);
-                  } else if (targetCake) {
+          if (target.isBot) {
+            void (async () => {
+              try {
+                if (shouldGiveInsteadOfSwap) {
+                  if (knowsBomb) ensureCakeMemory(botMem, offerCake.id).dumpedByMe = true;
+                  await directGiveCake(roomCode, bot.uid, target.uid, offerCake.id, serverNow);
+                } else if (targetCake) {
+                  // Receiving bot runs its own honest pro evaluation before accepting a direct swap!
+                  const targetEval = decideBotSwapResponse({
+                    bot: target,
+                    botCake: targetCake,
+                    partnerCake: offerCake,
+                    allCakes,
+                    botScore: scores[target.uid] ?? 0,
+                    partnerScore: botScore,
+                    timeLeftSec,
+                    botMemory: getBotMem(target.uid),
+                  });
+                  if (targetEval.accept) {
+                    if (knowsBomb) ensureCakeMemory(botMem, offerCake.id).dumpedByMe = true;
                     await directSwapCakes(
                       roomCode,
                       bot.uid,
@@ -660,76 +718,90 @@ export const GameScreen: React.FC<GameScreenProps> = ({
                       targetCake.id,
                       serverNow,
                     );
+                  } else if (knowsBomb && (botOwnedCakes.length >= 2 || timeLeftSec <= 11)) {
+                    // Partner saw through the swap; force-gift the bomb rather than taking -100!
+                    ensureCakeMemory(botMem, offerCake.id).dumpedByMe = true;
+                    await directGiveCake(roomCode, bot.uid, target.uid, offerCake.id, serverNow);
                   }
-                } finally {
-                  botBusyActingRef.current.delete(bot.uid);
                 }
-              })();
-              return;
-            }
-
-            // Human target: open real negotiation chat + send bluff/gift or swap offer!
-            void (async () => {
-              try {
-                const negId = await openNegotiation(roomCode, bot.uid, target.uid, serverNow);
-                botGreetedNegRef.current.add(negId);
-                scheduleBot(600, () => {
-                  const curNeg = latestGameRef.current?.negotiations?.[negId];
-                  if (!curNeg || curNeg.status !== 'active') return;
-                  void sendNegotiationMessage(
-                    roomCode,
-                    negId,
-                    bot.uid,
-                    bot.name,
-                    shouldGiveInsteadOfSwap
-                      ? getBotGiftMessage(knowsBomb)
-                      : getBotProactiveMessage(knowsBomb),
-                    Date.now() + latestServerOffsetRef.current,
-                  );
-                });
-
-                if (shouldGiveInsteadOfSwap) {
-                  scheduleBot(1450, () => {
-                    const curNeg = latestGameRef.current?.negotiations?.[negId];
-                    if (!curNeg || curNeg.status !== 'active') return;
-                    void giveCakeInNegotiation(
-                      roomCode,
-                      negId,
-                      bot.uid,
-                      bot.name,
-                      target.uid,
-                      target.name,
-                      offerCake.id,
-                      Date.now() + latestServerOffsetRef.current,
-                    );
-                  });
-                } else if (offerCake && targetCake) {
-                  scheduleBot(1350, () => {
-                    const curNeg = latestGameRef.current?.negotiations?.[negId];
-                    if (!curNeg || curNeg.status !== 'active' || curNeg.offer) return;
-                    void proposeSwapOffer(
-                      roomCode,
-                      negId,
-                      bot.uid,
-                      bot.name,
-                      offerCake.id,
-                      target.uid,
-                      targetCake.id,
-                      Date.now() + latestServerOffsetRef.current,
-                    );
-                  });
-                }
-              } catch {
-                // Player may have become busy simultaneously
               } finally {
                 botBusyActingRef.current.delete(bot.uid);
               }
             })();
             return;
           }
+
+          // Human target: open real negotiation modal + chat + offer/gift!
+          void (async () => {
+            try {
+              const negId = await openNegotiation(roomCode, bot.uid, target.uid, serverNow);
+              botGreetedNegRef.current.add(negId);
+              botNegMetaRef.current[negId] = {
+                openedAt: Date.now(),
+                lastActivityAt: Date.now(),
+                lastMsgCount: 0,
+                lastOfferKey: 'none_none',
+                offeredInThisSession: true,
+              };
+
+              scheduleBot(240, () => {
+                const curNeg = latestGameRef.current?.negotiations?.[negId];
+                if (!curNeg || curNeg.status !== 'active') return;
+                void sendNegotiationMessage(
+                  roomCode,
+                  negId,
+                  bot.uid,
+                  bot.name,
+                  shouldGiveInsteadOfSwap
+                    ? getBotGiftMessage(knowsBomb)
+                    : getBotProactiveMessage(knowsBomb),
+                  Date.now() + latestServerOffsetRef.current,
+                );
+              });
+
+              if (shouldGiveInsteadOfSwap) {
+                scheduleBot(540, () => {
+                  const curNeg = latestGameRef.current?.negotiations?.[negId];
+                  if (!curNeg || curNeg.status !== 'active') return;
+                  if (knowsBomb) ensureCakeMemory(botMem, offerCake.id).dumpedByMe = true;
+                  const meta = botNegMetaRef.current[negId];
+                  if (meta) meta.completedTradeAt = Date.now();
+                  void giveCakeInNegotiation(
+                    roomCode,
+                    negId,
+                    bot.uid,
+                    bot.name,
+                    target.uid,
+                    target.name,
+                    offerCake.id,
+                    Date.now() + latestServerOffsetRef.current,
+                  );
+                });
+              } else if (offerCake && targetCake) {
+                scheduleBot(500, () => {
+                  const curNeg = latestGameRef.current?.negotiations?.[negId];
+                  if (!curNeg || curNeg.status !== 'active' || curNeg.offer) return;
+                  void proposeSwapOffer(
+                    roomCode,
+                    negId,
+                    bot.uid,
+                    bot.name,
+                    offerCake.id,
+                    target.uid,
+                    targetCake.id,
+                    Date.now() + latestServerOffsetRef.current,
+                  );
+                });
+              }
+            } catch {
+              // Player may have become busy simultaneously
+            } finally {
+              botBusyActingRef.current.delete(bot.uid);
+            }
+          })();
+          return;
         }
 
-        botNextActionRef.current[bot.uid] = now + getBotActionDelayMs(bot, timeLeftSec);
         if (decision.action === 'wait' || !decision.cake) return;
 
         const chosenCake = decision.cake;
@@ -746,7 +818,12 @@ export const GameScreen: React.FC<GameScreenProps> = ({
                 { type: 'sniff', actorUid: bot.uid, cakeId: chosenCake.id },
                 serverNow,
               );
-              botSniffMemoRef.current[chosenCake.id] = { biteNumber: nextBite, isBomb };
+              const mem = ensureCakeMemory(botMem, chosenCake.id);
+              if (isBomb) {
+                mem.knownBombBite = nextBite;
+              } else if (!mem.knownCleanBites.includes(nextBite)) {
+                mem.knownCleanBites.push(nextBite);
+              }
             } finally {
               botBusyActingRef.current.delete(bot.uid);
             }
@@ -767,7 +844,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
         }
       });
 
-      // Handle active negotiations involving a bot
+      // Handle active negotiations involving a bot (chat, respond, proactive counter-offer, & clean exit!)
       const negs = Object.values(g.negotiations ?? {});
       negs.forEach((neg) => {
         if (neg.status !== 'active') return;
@@ -779,11 +856,105 @@ export const GameScreen: React.FC<GameScreenProps> = ({
         const partnerMember = plist.find(
           (p) => p.uid !== botMember.uid && (p.uid === neg.initiatorUid || p.uid === neg.partnerUid),
         );
+        const botMem = getBotMem(botMember.uid);
+        const msgs = Object.values(neg.messages ?? {}).sort((a, b) => a.createdAt - b.createdAt);
+        const offer = neg.offer ?? null;
+        const offerKey = `${offer?.id ?? 'none'}_${offer?.status ?? 'none'}`;
 
-        // 1. One-time personality greeting
+        let meta = botNegMetaRef.current[neg.id];
+        if (!meta) {
+          meta = {
+            openedAt: now,
+            lastActivityAt: now,
+            lastMsgCount: msgs.length,
+            lastOfferKey: offerKey,
+            offeredInThisSession: false,
+          };
+          botNegMetaRef.current[neg.id] = meta;
+        }
+        if (msgs.length !== meta.lastMsgCount || offerKey !== meta.lastOfferKey) {
+          meta.lastMsgCount = msgs.length;
+          meta.lastOfferKey = offerKey;
+          meta.lastActivityAt = now;
+        }
+
+        if (meta.closedQueued) return;
+
+        // Detect system confirmation of completed trade/give
+        const latestSysMsg = [...msgs].reverse().find((m) => m.senderUid === 'system');
+        if (
+          latestSysMsg &&
+          (latestSysMsg.text.includes('Takas kabul edildi') ||
+            latestSysMsg.text.includes('pasta verdi')) &&
+          !meta.completedTradeAt
+        ) {
+          meta.completedTradeAt = now;
+        }
+
+        // Context flags for bot chat replies
+        const botCakesInNeg = allCakes.filter(
+          (c) => c.ownerUid === botMember.uid && !c.exploded && c.bitesLeft > 0,
+        );
+        const knowsOwnIsBomb = botCakesInNeg.some((c) => {
+          const nextBite = c.maxBites - c.bitesLeft + 1;
+          return botMem[c.id]?.knownBombBite === nextBite;
+        });
+        const knowsOwnIsClean = botCakesInNeg.some((c) => {
+          const nextBite = c.maxBites - c.bitesLeft + 1;
+          return botMem[c.id]?.knownCleanBites?.includes(nextBite);
+        });
+
+        // A. Emergency / Completed / Stale Auto-Close so bots never stay locked in busyMap!
+        if (timeLeftSec <= 4.5) {
+          meta.closedQueued = true;
+          void sendNegotiationMessage(
+            roomCode,
+            neg.id,
+            botMember.uid,
+            botMember.name,
+            'Süre bitiyor şef, masaya dönüyorum!',
+            serverNow,
+          ).finally(() => {
+            scheduleBot(320, () => {
+              void closeNegotiation(roomCode, neg.id, neg.initiatorUid, neg.partnerUid);
+            });
+          });
+          return;
+        }
+
+        if (meta.completedTradeAt && now - meta.completedTradeAt >= 1250) {
+          meta.closedQueued = true;
+          void closeNegotiation(roomCode, neg.id, neg.initiatorUid, neg.partnerUid);
+          return;
+        }
+
+        if (offer && offer.status === 'rejected' && offer.fromUid === botMember.uid && now - meta.lastActivityAt >= 1500) {
+          meta.closedQueued = true;
+          void closeNegotiation(roomCode, neg.id, neg.initiatorUid, neg.partnerUid);
+          return;
+        }
+
+        if (now - meta.lastActivityAt >= 6800) {
+          meta.closedQueued = true;
+          void sendNegotiationMessage(
+            roomCode,
+            neg.id,
+            botMember.uid,
+            botMember.name,
+            'Fazla uzadı şef, ben pastama dönüyorum!',
+            serverNow,
+          ).finally(() => {
+            scheduleBot(420, () => {
+              void closeNegotiation(roomCode, neg.id, neg.initiatorUid, neg.partnerUid);
+            });
+          });
+          return;
+        }
+
+        // B. One-time personality greeting
         if (!botGreetedNegRef.current.has(neg.id)) {
           botGreetedNegRef.current.add(neg.id);
-          scheduleBot(650 + Math.random() * 450, () => {
+          scheduleBot(220 + Math.random() * 200, () => {
             const currentNeg = latestGameRef.current?.negotiations?.[neg.id];
             if (!currentNeg || currentNeg.status !== 'active') return;
             void sendNegotiationMessage(
@@ -797,8 +968,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
           });
         }
 
-        // 2. Context-aware personality reply to newest human message
-        const msgs = Object.values(neg.messages ?? {}).sort((a, b) => a.createdAt - b.createdAt);
+        // C. Context-aware reply to newest human message
         const latestMsg = msgs[msgs.length - 1];
         if (
           latestMsg &&
@@ -809,8 +979,12 @@ export const GameScreen: React.FC<GameScreenProps> = ({
           const sender = plist.find((p) => p.uid === latestMsg.senderUid);
           if (sender && !sender.isBot) {
             botLastRepliedMsgRef.current[neg.id] = latestMsg.id;
-            const replyText = getBotChatReply(botMember, latestMsg.text);
-            scheduleBot(850 + Math.random() * 550, () => {
+            const replyText = getBotChatReply(botMember, latestMsg.text, {
+              knowsOwnIsBomb,
+              knowsOwnIsClean,
+              scoreDiff: (scores[botMember.uid] ?? 0) - (scores[sender.uid] ?? 0),
+            });
+            scheduleBot(280 + Math.random() * 240, () => {
               const currentNeg = latestGameRef.current?.negotiations?.[neg.id];
               if (!currentNeg || currentNeg.status !== 'active') return;
               void sendNegotiationMessage(
@@ -825,8 +999,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
           }
         }
 
-        // 3. Smart swap offer evaluation using personality + sniff memory + score gap
-        const offer = neg.offer;
+        // D. Evaluate incoming pending swap offer with Bayesian EV + full sniff memory
         if (
           offer &&
           offer.status === 'pending' &&
@@ -839,11 +1012,16 @@ export const GameScreen: React.FC<GameScreenProps> = ({
             session: neg,
             botCake: g.cakes?.[offer.toCakeId],
             partnerCake: g.cakes?.[offer.fromCakeId],
-            botScore: g.scores?.[botMember.uid] ?? 0,
-            partnerScore: partnerMember ? (g.scores?.[partnerMember.uid] ?? 0) : 0,
-            sniffMemo: botSniffMemoRef.current,
+            allCakes,
+            botScore: scores[botMember.uid] ?? 0,
+            partnerScore: partnerMember ? (scores[partnerMember.uid] ?? 0) : 0,
+            timeLeftSec,
+            botMemory: botMem,
           });
-          scheduleBot(1050 + Math.random() * 550, () => {
+          if (evalResult.accept && knowsOwnIsBomb && offer.toCakeId) {
+            ensureCakeMemory(botMem, offer.toCakeId).dumpedByMe = true;
+          }
+          scheduleBot(380 + Math.random() * 280, () => {
             const currentNeg = latestGameRef.current?.negotiations?.[neg.id];
             if (
               !currentNeg ||
@@ -863,7 +1041,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
               botMember.name,
               tNow,
             );
-            scheduleBot(500, () => {
+            scheduleBot(220, () => {
               const afterNeg = latestGameRef.current?.negotiations?.[neg.id];
               if (!afterNeg || afterNeg.status !== 'active') return;
               void sendNegotiationMessage(
@@ -877,8 +1055,100 @@ export const GameScreen: React.FC<GameScreenProps> = ({
             });
           });
         }
+
+        // E. React cleanly if human rejected the bot's offer
+        if (
+          offer &&
+          offer.status === 'rejected' &&
+          offer.fromUid === botMember.uid &&
+          meta.handledRejectedOfferId !== offer.id
+        ) {
+          meta.handledRejectedOfferId = offer.id;
+          scheduleBot(280, () => {
+            const currentNeg = latestGameRef.current?.negotiations?.[neg.id];
+            if (!currentNeg || currentNeg.status !== 'active') return;
+            void sendNegotiationMessage(
+              roomCode,
+              neg.id,
+              botMember.uid,
+              botMember.name,
+              pickRandom([
+                'Pekala, zorlamıyorum şef!',
+                'Anlaşıldı, başka hamlelere bakalım!',
+              ]),
+              Date.now() + latestServerOffsetRef.current,
+            );
+          });
+        }
+
+        // F. Proactive counter-move when a human opened the negotiation & hasn't offered yet
+        if (
+          neg.initiatorUid !== botMember.uid &&
+          !offer &&
+          !meta.offeredInThisSession &&
+          !meta.completedTradeAt &&
+          now - meta.openedAt >= 1200 &&
+          timeLeftSec > 5.5 &&
+          partnerMember &&
+          botCakesInNeg.length > 0
+        ) {
+          const partnerCakesInNeg = allCakes.filter(
+            (c) => c.ownerUid === partnerMember.uid && !c.exploded && c.bitesLeft > 0,
+          );
+          const bombCake = botCakesInNeg.find((c) => {
+            const nb = c.maxBites - c.bitesLeft + 1;
+            return botMem[c.id]?.knownBombBite === nb;
+          });
+
+          if (bombCake || (partnerCakesInNeg.length > 0 && !knowsOwnIsClean && Math.random() < 0.72)) {
+            meta.offeredInThisSession = true;
+            const myCake = bombCake ?? botCakesInNeg[0];
+            // Pick partner cake not known-bomb by us, preferring freshest bitesLeft
+            const safePartnerCakes = [...partnerCakesInNeg].sort((a, b) => {
+              const aBomb = botMem[a.id]?.knownBombBite !== undefined ? 1 : 0;
+              const bBomb = botMem[b.id]?.knownBombBite !== undefined ? 1 : 0;
+              if (aBomb !== bBomb) return aBomb - bBomb;
+              return b.bitesLeft - a.bitesLeft;
+            });
+            const theirCake = safePartnerCakes[0] ?? null;
+
+            if (bombCake && (!theirCake || (botCakesInNeg.length >= 2 && timeLeftSec < 18))) {
+              ensureCakeMemory(botMem, myCake.id).dumpedByMe = true;
+              meta.completedTradeAt = now + 450;
+              scheduleBot(320, () => {
+                const currentNeg = latestGameRef.current?.negotiations?.[neg.id];
+                if (!currentNeg || currentNeg.status !== 'active') return;
+                void giveCakeInNegotiation(
+                  roomCode,
+                  neg.id,
+                  botMember.uid,
+                  botMember.name,
+                  partnerMember.uid,
+                  partnerMember.name,
+                  myCake.id,
+                  Date.now() + latestServerOffsetRef.current,
+                );
+              });
+            } else if (theirCake && botMem[theirCake.id]?.knownBombBite === undefined) {
+              scheduleBot(340, () => {
+                const currentNeg = latestGameRef.current?.negotiations?.[neg.id];
+                if (!currentNeg || currentNeg.status !== 'active' || currentNeg.offer) return;
+                void proposeSwapOffer(
+                  roomCode,
+                  neg.id,
+                  botMember.uid,
+                  botMember.name,
+                  myCake.id,
+                  partnerMember.uid,
+                  theirCake.id,
+                  Date.now() + latestServerOffsetRef.current,
+                );
+              });
+            }
+          }
+        }
       });
-    }, 1500);
+    }, 550);
 
     return () => {
       window.clearInterval(interval);

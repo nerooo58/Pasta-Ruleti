@@ -1010,11 +1010,17 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
           smolderAccum: 0,
         };
       }
-      // Keep the blackened body sprawled right where our character landed — do NOT teleport back to seat!
-      selfBodyEntry.rig.group.position.set(selfPhysPos.x, 0, selfPhysPos.z);
+      // Keep the blackened body sprawled right where our character landed inside open floor bounds
+      const settledX = THREE.MathUtils.clamp(selfPhysPos.x, -2.58, 2.58);
+      const settledZ = THREE.MathUtils.clamp(selfPhysPos.z, -2.58, 2.58);
+      selfBodyEntry.rig.group.position.set(settledX, 0, settledZ);
       selfBodyEntry.rig.group.rotation.set(0, selfPhysEuler.y, 0);
-      selfBodyEntry.rig.actorGroup.position.set(0, 0.12, 0);
-      selfBodyEntry.rig.actorGroup.rotation.set(-1.38, 0, THREE.MathUtils.clamp(selfPhysEuler.z * 0.4, -0.5, 0.5));
+      selfBodyEntry.rig.actorGroup.position.set(0, 0.22, 0);
+      selfBodyEntry.rig.actorGroup.rotation.set(
+        -1.42,
+        0,
+        THREE.MathUtils.clamp(Math.atan2(Math.sin(selfPhysEuler.z), Math.cos(selfPhysEuler.z)) * 0.35, -0.35, 0.35),
+      );
       selfBodyEntry.rig.group.visible = true;
       selfBodyEntry.smolderTimer = 10.0;
       selfBodyEntry.smolderAccum = 0;
@@ -1382,6 +1388,10 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
             Math.cos(angle) * seatRadius,
           );
           entry.rig.group.lookAt(0, 0, 0);
+          entry.rig.group.updateMatrixWorld(true);
+          if (!entry.launched) {
+            entry.physPos.set(entry.rig.group.position.x, 0, entry.rig.group.position.z);
+          }
         }
 
         // Smooth charring + cooling ember glow
@@ -1391,7 +1401,7 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
           entry.rig.applyCharLevel(entry.charLevel, entry.emberGlow);
         }
 
-        // Real gravity launch physics when blasted by a bomb!
+        // Real gravity launch physics in WORLD coordinates when blasted by a bomb!
         if (entry.physActive) {
           const GRAVITY = -12.4;
           entry.physVel.y += GRAVITY * dt;
@@ -1400,50 +1410,101 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
           entry.physRot.y += entry.physAngVel.y * dt;
           entry.physRot.z += entry.physAngVel.z * dt;
 
-          // Keep knocked-back chef inside the full bakery kitchen perimeter (soft wall & ceiling bounce)
-          if (entry.physPos.y > ROOM_CEILING_Y) {
-            entry.physPos.y = ROOM_CEILING_Y;
+          // Ceiling bounce (below timber ceiling beams)
+          if (entry.physPos.y > 2.58) {
+            entry.physPos.y = 2.58;
             entry.physVel.y = -Math.abs(entry.physVel.y) * 0.45;
             entry.physAngVel.multiplyScalar(0.8);
           }
-          if (entry.physPos.z < -2.35) {
-            entry.physPos.z = -2.35;
-            entry.physVel.z = Math.abs(entry.physVel.z) * 0.42;
-            entry.physAngVel.multiplyScalar(0.75);
-          } else if (entry.physPos.z > 2.35) {
-            entry.physPos.z = 2.35;
-            entry.physVel.z = -Math.abs(entry.physVel.z) * 0.42;
-            entry.physAngVel.multiplyScalar(0.75);
+
+          // World-space kitchen walls & countertop perimeter bounce (counters sit inside +-3.42 up to y=0.90)
+          const wallLimit = entry.physPos.y >= 1.02 ? 3.08 : 2.65;
+          if (Math.abs(entry.physPos.x) > wallLimit) {
+            const signX = Math.sign(entry.physPos.x);
+            entry.physPos.x = signX * wallLimit;
+            entry.physVel.x = -signX * Math.max(0.85, Math.abs(entry.physVel.x) * 0.5);
+            entry.physAngVel.multiplyScalar(0.72);
+            spawnSmokeWisp(
+              entry.physPos.x,
+              Math.max(0.28, entry.physPos.y + 0.3),
+              entry.physPos.z,
+              0.28,
+              0.44,
+              0.36,
+            );
           }
-          if (Math.abs(entry.physPos.x) > 2.4) {
-            entry.physPos.x = Math.sign(entry.physPos.x) * 2.4;
-            entry.physVel.x *= -0.45;
-            entry.physAngVel.multiplyScalar(0.75);
+          if (Math.abs(entry.physPos.z) > wallLimit) {
+            const signZ = Math.sign(entry.physPos.z);
+            entry.physPos.z = signZ * wallLimit;
+            entry.physVel.z = -signZ * Math.max(0.85, Math.abs(entry.physVel.z) * 0.5);
+            entry.physAngVel.multiplyScalar(0.72);
+            spawnSmokeWisp(
+              entry.physPos.x,
+              Math.max(0.28, entry.physPos.y + 0.3),
+              entry.physPos.z,
+              0.28,
+              0.44,
+              0.36,
+            );
           }
 
-          // Floor bounce under gravity
-          if (entry.physPos.y <= 0.1) {
-            entry.physPos.y = 0.1;
+          // Center table deflection so launched bodies bounce off the round table instead of clipping through
+          const tableDistSq = entry.physPos.x * entry.physPos.x + entry.physPos.z * entry.physPos.z;
+          if (tableDistSq < 1.48 * 1.48 && entry.physPos.y < 0.96) {
+            const dist = Math.max(0.05, Math.sqrt(tableDistSq));
+            const nx = entry.physPos.x / dist;
+            const nz = entry.physPos.z / dist;
+            const dot = entry.physVel.x * nx + entry.physVel.z * nz;
+            if (dot < 0) {
+              entry.physPos.x = nx * 1.49;
+              entry.physPos.z = nz * 1.49;
+              entry.physVel.x -= 1.5 * dot * nx;
+              entry.physVel.z -= 1.5 * dot * nz;
+              entry.physAngVel.multiplyScalar(0.78);
+            }
+          }
+
+          // Floor bounce under gravity (y = 0.22 keeps chest/arms above tile surface)
+          if (entry.physPos.y <= 0.22) {
+            entry.physPos.y = 0.22;
             if (Math.abs(entry.physVel.y) > 0.75 && entry.physBounces < 2) {
               entry.physVel.y = Math.abs(entry.physVel.y) * 0.38;
               entry.physVel.x *= 0.55;
               entry.physVel.z *= 0.55;
               entry.physAngVel.multiplyScalar(0.55);
               entry.physBounces += 1;
-              entry.rig.actorGroup.getWorldPosition(_tmpWorldPos);
-              spawnSmokeWisp(_tmpWorldPos.x, 0.28, _tmpWorldPos.z, 0.36, 0.62, 0.68);
-              spawnSmokeWisp(_tmpWorldPos.x + 0.12, 0.24, _tmpWorldPos.z - 0.08, 0.28, 0.5, 0.52);
+              spawnSmokeWisp(entry.physPos.x, 0.3, entry.physPos.z, 0.36, 0.62, 0.68);
+              spawnSmokeWisp(
+                entry.physPos.x + 0.12,
+                0.26,
+                entry.physPos.z - 0.08,
+                0.28,
+                0.5,
+                0.52,
+              );
             } else {
-              // Settle sprawled & blackened on the floor until next round!
+              // Settle cleanly flat & blackened on open floor inside counter/wall perimeter
               entry.physVel.set(0, 0, 0);
               entry.physAngVel.set(0, 0, 0);
               entry.physActive = false;
-              entry.physRot.x = THREE.MathUtils.clamp(entry.physRot.x, -1.52, -1.15);
+              entry.physPos.x = THREE.MathUtils.clamp(entry.physPos.x, -2.58, 2.58);
+              entry.physPos.z = THREE.MathUtils.clamp(entry.physPos.z, -2.58, 2.58);
+              const wrappedZ = Math.atan2(Math.sin(entry.physRot.z), Math.cos(entry.physRot.z));
+              entry.physRot.x = -1.42;
+              entry.physRot.z = THREE.MathUtils.clamp(wrappedZ * 0.35, -0.35, 0.35);
             }
           }
         }
-        entry.rig.actorGroup.position.copy(entry.physPos);
-        entry.rig.actorGroup.rotation.copy(entry.physRot);
+
+        if (entry.launched) {
+          _tmpWorldPos.copy(entry.physPos);
+          entry.rig.group.worldToLocal(_tmpWorldPos);
+          entry.rig.actorGroup.position.copy(_tmpWorldPos);
+          entry.rig.actorGroup.rotation.copy(entry.physRot);
+        } else {
+          entry.rig.actorGroup.position.set(0, 0, 0);
+          entry.rig.actorGroup.rotation.set(0, 0, 0);
+        }
 
         // Occasional rising soot smoke wisps from blackened smoldering chef
         if (entry.smolderTimer > 0) {
@@ -1770,14 +1831,20 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
             victim.launched = true;
             victim.physActive = true;
             victim.physBounces = 0;
-            victim.physPos.set(0, 0.05, 0);
-            // Blasted straight UP & off in a random backward/sideways arc under gravity!
-            const vAngle = (Math.random() - 0.5) * Math.PI * 1.05;
-            const vSpd = 2.0 + Math.random() * 2.2;
+            victim.physPos.set(
+              victim.rig.group.position.x,
+              0.08,
+              victim.rig.group.position.z,
+            );
+            // Blasted straight UP & outward away from the table in world space under gravity!
+            const seatDist = Math.hypot(victim.physPos.x, victim.physPos.z) || 1;
+            const outwardYaw = Math.atan2(victim.physPos.x / seatDist, victim.physPos.z / seatDist);
+            const launchYaw = outwardYaw + (Math.random() - 0.5) * 1.35;
+            const vSpd = 2.6 + Math.random() * 2.2;
             victim.physVel.set(
-              Math.sin(vAngle) * vSpd,
+              Math.sin(launchYaw) * vSpd,
               5.4 + Math.random() * 1.8,
-              -Math.abs(Math.cos(vAngle) * vSpd) - 0.6,
+              Math.cos(launchYaw) * vSpd,
             );
             victim.physAngVel.set(
               -(5.5 + Math.random() * 2.4),
@@ -2030,7 +2097,8 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
           selfPhysEuler.y += selfPhysAngVel.y * dt;
           selfPhysEuler.z += selfPhysAngVel.z * dt;
 
-          // Keep flying player inside bakery ceiling & 4 walls with physical bounces
+          // Keep flying player inside bakery ceiling, walls & countertop perimeter with physical bounces
+          const selfBoundXZ = selfPhysPos.y >= 1.02 ? Math.min(ROOM_BOUND_XZ, 3.08) : 2.68;
           if (selfPhysPos.y > ROOM_CEILING_Y) {
             selfPhysPos.y = ROOM_CEILING_Y;
             const impact = Math.abs(selfPhysVel.y);
@@ -2039,18 +2107,18 @@ const GameScene3DInner: React.FC<GameScene3DProps> = ({
             shakeIntensity = Math.max(shakeIntensity, Math.min(0.16, impact * 0.025));
             spawnSmokeWisp(selfPhysPos.x, ROOM_CEILING_Y, selfPhysPos.z, 0.28, 0.42, -0.3);
           }
-          if (Math.abs(selfPhysPos.x) > ROOM_BOUND_XZ) {
-            selfPhysPos.x = Math.sign(selfPhysPos.x) * ROOM_BOUND_XZ;
+          if (Math.abs(selfPhysPos.x) > selfBoundXZ) {
+            selfPhysPos.x = Math.sign(selfPhysPos.x) * selfBoundXZ;
             const impact = Math.abs(selfPhysVel.x);
-            selfPhysVel.x *= -0.5;
+            selfPhysVel.x = -Math.sign(selfPhysPos.x) * Math.max(0.85, impact * 0.5);
             selfPhysAngVel.multiplyScalar(0.76);
             shakeIntensity = Math.max(shakeIntensity, Math.min(0.16, impact * 0.028));
             spawnSmokeWisp(selfPhysPos.x, selfPhysPos.y, selfPhysPos.z, 0.3, 0.48, 0.45);
           }
-          if (Math.abs(selfPhysPos.z) > ROOM_BOUND_XZ) {
-            selfPhysPos.z = Math.sign(selfPhysPos.z) * ROOM_BOUND_XZ;
+          if (Math.abs(selfPhysPos.z) > selfBoundXZ) {
+            selfPhysPos.z = Math.sign(selfPhysPos.z) * selfBoundXZ;
             const impact = Math.abs(selfPhysVel.z);
-            selfPhysVel.z *= -0.5;
+            selfPhysVel.z = -Math.sign(selfPhysPos.z) * Math.max(0.85, impact * 0.5);
             selfPhysAngVel.multiplyScalar(0.76);
             shakeIntensity = Math.max(shakeIntensity, Math.min(0.16, impact * 0.028));
             spawnSmokeWisp(selfPhysPos.x, selfPhysPos.y, selfPhysPos.z, 0.3, 0.48, 0.45);

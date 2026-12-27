@@ -46,6 +46,24 @@
           }
         }
       }
+    },
+    "hourlyLeaderboard": {
+      ".read": "auth != null",
+      "$bucketId": {
+        ".read": "auth != null",
+        "players": {
+          "$uid": {
+            ".write": "auth != null",
+            ".validate": "newData.hasChildren(['uid', 'name', 'score', 'updatedAt']) && newData.child('uid').isString() && newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('name').val().length <= 18 && newData.child('score').isNumber() && newData.child('score').val() >= 0 && newData.child('updatedAt').isNumber()"
+          }
+        },
+        "names": {
+          "$nameKey": {
+            ".write": "auth != null && (!data.exists() || data.child('uid').val() === auth.uid)",
+            ".validate": "newData.hasChildren(['uid', 'displayName', 'claimedAt']) && newData.child('uid').isString() && newData.child('displayName').isString() && newData.child('claimedAt').isNumber()"
+          }
+        }
+      }
     }
   }
 }

@@ -10,6 +10,7 @@ import {
   type Unsubscribe,
 } from 'firebase/database';
 import { db, ensureAnonymousAuth, isFirebaseConfigured } from './config';
+import { claimHourlyNickname, encodeNicknameKey } from './leaderboardService';
 
 export type PlayerColor = 'red' | 'blue' | 'yellow' | 'green';
 export type RoomStatus = 'waiting' | 'starting' | 'playing';
@@ -61,6 +62,7 @@ export async function createRoom(nickname: string): Promise<{ code: string; uid:
   const database = requireDb();
   const uid = await ensureAnonymousAuth();
   const cleanName = nickname.trim().slice(0, 18);
+  await claimHourlyNickname(uid, cleanName);
 
   for (let attempt = 0; attempt < 10; attempt++) {
     const code = generateFourDigitCode();
@@ -120,6 +122,16 @@ export async function joinRoom(
   if (!isAlreadyInRoom && otherCount >= 4) {
     throw new Error('Oda dolu (maks. 4 kişi)');
   }
+
+  const wantedKey = encodeNicknameKey(cleanName);
+  const duplicateInRoom = Object.entries(players).some(
+    ([pUid, p]) => pUid !== uid && !p.isBot && encodeNicknameKey(p.name) === wantedKey,
+  );
+  if (duplicateInRoom) {
+    throw new Error('Bu odada bu ismi kullanan başka bir oyuncu var! Farklı bir isim seç.');
+  }
+
+  await claimHourlyNickname(uid, cleanName);
 
   const chosenColor = isAlreadyInRoom
     ? players[uid].color

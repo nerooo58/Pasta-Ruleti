@@ -10,7 +10,8 @@ import {
   type Unsubscribe,
 } from 'firebase/database';
 import { db, isFirebaseConfigured } from '../firebase/config';
-import type { RoomPlayer } from '../firebase/roomService';
+import { addHourlyScoreDelta } from '../firebase/leaderboardService';
+import type { RoomPlayer, StoredPlayer } from '../firebase/roomService';
 import {
   BOMB_BITE_PENALTY,
   CAKE_MAX_BITES,
@@ -343,9 +344,10 @@ export async function hostResolveAction(
       rememberResolvedAction(action.id);
       await remove(actionRef);
 
-      const [gameSnap, secretSnap] = await Promise.all([
+      const [gameSnap, secretSnap, actorSnap] = await Promise.all([
         get(ref(database, `rooms/${code}/game`)),
         get(ref(database, `rooms/${code}/gameSecrets/cakes/${action.cakeId}`)),
+        get(ref(database, `rooms/${code}/players/${action.actorUid}`)),
       ]);
 
       if (!gameSnap.exists()) return;
@@ -357,6 +359,10 @@ export async function hostResolveAction(
       if (!cake || cake.ownerUid !== action.actorUid || cake.exploded || cake.bitesLeft <= 0) {
         return;
       }
+
+      const actorPlayer = (actorSnap.exists() ? actorSnap.val() : null) as StoredPlayer | null;
+      const actorIsBot = Boolean(actorPlayer?.isBot) || action.actorUid.startsWith('bot_');
+      const actorName = actorPlayer?.name ?? 'Şef';
 
       const secret = (secretSnap.exists() ? secretSnap.val() : { bombBite: 0 }) as CakeSecret;
       const nextBiteNumber = cake.maxBites - cake.bitesLeft + 1;
@@ -371,12 +377,13 @@ export async function hostResolveAction(
       if (action.type === 'sniff') {
         if (currentScore < SNIFF_COST) return;
         const newScore = Math.max(0, currentScore - SNIFF_COST);
+        const actualDelta = newScore - currentScore;
         const ev: GameEventEffect = {
           id: makeId('ev'),
           type: 'sniff',
           actorUid: action.actorUid,
           cakeId: action.cakeId,
-          delta: -SNIFF_COST,
+          delta: actualDelta,
           createdAt: serverNowMs,
         };
         const privResult: PrivateSniffResult = {
@@ -389,10 +396,13 @@ export async function hostResolveAction(
 
         await update(ref(database, `rooms/${code}`), {
           [`game/scores/${action.actorUid}`]: newScore,
-          [`game/roundStats/${action.actorUid}/roundDelta`]: currentStat.roundDelta - SNIFF_COST,
+          [`game/roundStats/${action.actorUid}/roundDelta`]: currentStat.roundDelta + actualDelta,
           'game/lastEvent': ev,
           [`privateResults/${action.actorUid}`]: privResult,
         });
+        if (!actorIsBot && actualDelta !== 0) {
+          void addHourlyScoreDelta(action.actorUid, actorName, actualDelta, serverNowMs, false);
+        }
         return;
       }
 
@@ -437,6 +447,9 @@ export async function hostResolveAction(
         });
 
         await update(ref(database, `rooms/${code}/game`), bombUpdates);
+        if (!actorIsBot && actualDelta !== 0) {
+          void addHourlyScoreDelta(action.actorUid, actorName, actualDelta, serverNowMs, false);
+        }
       } else {
         const nextBitesLeft = Math.max(0, cake.bitesLeft - 1);
         const newScore = currentScore + CLEAN_BITE_POINTS;
@@ -459,6 +472,9 @@ export async function hostResolveAction(
           },
           lastEvent: ev,
         });
+        if (!actorIsBot) {
+          void addHourlyScoreDelta(action.actorUid, actorName, CLEAN_BITE_POINTS, serverNowMs, false);
+        }
       }
     } finally {
       inFlightActionIds.delete(action.id);
@@ -521,6 +537,8 @@ export async function hostResolveRoundTimeout(
   });
 
   const eliminated = game.eliminatedUids ?? {};
+  const timeoutDeltaByUid: Record<string, number> = {};
+
   Object.values(updatedCakes).forEach((cake) => {
     if (
       cake.exploded ||
@@ -543,6 +561,7 @@ export async function hostResolveRoundTimeout(
         score = nextScore;
         stat.bombsHit += 1;
         stat.roundDelta += delta;
+        timeoutDeltaByUid[cake.ownerUid] = (timeoutDeltaByUid[cake.ownerUid] ?? 0) + delta;
         cake.exploded = true;
         cake.bitesLeft = 0;
         break;
@@ -550,6 +569,8 @@ export async function hostResolveRoundTimeout(
         score += CLEAN_BITE_POINTS;
         stat.cleanBites += 1;
         stat.roundDelta += CLEAN_BITE_POINTS;
+        timeoutDeltaByUid[cake.ownerUid] =
+          (timeoutDeltaByUid[cake.ownerUid] ?? 0) + CLEAN_BITE_POINTS;
         cake.bitesLeft = Math.max(0, cake.bitesLeft - 1);
       }
     }
@@ -587,6 +608,13 @@ export async function hostResolveRoundTimeout(
     negotiations: null,
     actions: null,
     lastEvent: ev,
+  });
+
+  players.forEach((p) => {
+    const delta = timeoutDeltaByUid[p.uid] ?? 0;
+    if (!p.isBot && delta !== 0) {
+      void addHourlyScoreDelta(p.uid, p.name, delta, serverNowMs, false);
+    }
   });
 }
 
