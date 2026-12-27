@@ -1,4 +1,5 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { musicPlayer } from './audio/musicPlayer';
 import { soundFX } from './audio/soundEffects';
 import { GameScreen } from './components/GameScreen';
 import { LobbyScreen } from './components/LobbyScreen';
@@ -20,11 +21,36 @@ export default function App() {
   const [menuNotice, setMenuNotice] = useState<string | null>(null);
   const [lobbyNotice, setLobbyNotice] = useState<string | null>(null);
 
+  useEffect(() => {
+    const unlockOnce = () => {
+      musicPlayer.unlock();
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('keydown', unlockOnce);
+    };
+    window.addEventListener('pointerdown', unlockOnce, { passive: true });
+    window.addEventListener('keydown', unlockOnce);
+    return () => {
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('keydown', unlockOnce);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!splashDone) {
+      musicPlayer.setTrack('none');
+    } else if (activeRoom?.view === 'game') {
+      musicPlayer.setTrack('game');
+    } else {
+      musicPlayer.setTrack('menu');
+    }
+  }, [splashDone, activeRoom?.view]);
+
   const handleSplashComplete = useCallback(() => {
     setSplashDone(true);
   }, []);
 
   const handleToggleSound = useCallback(() => {
+    musicPlayer.unlock();
     setSoundEnabled((prev) => {
       const next = !prev;
       soundFX.setEnabled(next);

@@ -15,7 +15,7 @@ import {
   CAKE_MAX_BITES,
   CLEAN_BITE_POINTS,
   COUNTDOWN_SECONDS,
-  ROUND_DURATION_SECONDS,
+  getRoundDurationSeconds,
   SNIFF_COST,
   SUMMARY_DURATION_SECONDS,
   TOTAL_ROUNDS,
@@ -174,7 +174,7 @@ export function subscribeToPrivateSniffResult(
 }
 
 /**
- * Host initializes Round 1 (10s countdown before 01:30 timer begins)
+ * Host initializes Round 1 (waits for loading screen before 3s countdown begins)
  * and transitions room status to 'playing'.
  */
 export async function startMatch(
@@ -188,19 +188,23 @@ export async function startMatch(
     scores[p.uid] = 0;
   });
 
+  const roundDuration = getRoundDurationSeconds(players.length);
   const { cakes, secrets, roundStats } = buildRoundCakesAndSecrets(players, 1, serverNowMs);
 
   const gameState: GameStateData = {
     phase: 'countdown',
     round: 1,
     totalRounds: TOTAL_ROUNDS,
-    countdownEndsAt: serverNowMs + COUNTDOWN_SECONDS * 1000,
-    roundEndsAt: serverNowMs + (COUNTDOWN_SECONDS + ROUND_DURATION_SECONDS) * 1000,
+    waitingForLoad: true,
+    roundDurationSeconds: roundDuration,
+    countdownEndsAt: serverNowMs + 60_000,
+    roundEndsAt: serverNowMs + (60 + roundDuration) * 1000,
     summaryEndsAt: 0,
     scores,
     cakes,
     roundStats,
     busyMap: {},
+    eliminatedUids: {},
     lastEvent: null,
   };
 
@@ -213,18 +217,43 @@ export async function startMatch(
 }
 
 /**
- * Host starts the 01:30 round timer once the 10s countdown reaches 0.
+ * Host arms the 3-second Round 1 countdown once the loading screen completes.
  */
-export async function beginActiveRound(code: string, serverNowMs: number): Promise<void> {
+export async function armCountdown(
+  code: string,
+  serverNowMs: number,
+  roundDurationSeconds?: number,
+): Promise<void> {
   const database = requireDb();
+  const dur = roundDurationSeconds ?? getRoundDurationSeconds(4);
   await update(ref(database, `rooms/${code}/game`), {
-    phase: 'playing',
-    roundEndsAt: serverNowMs + ROUND_DURATION_SECONDS * 1000,
+    waitingForLoad: false,
+    roundDurationSeconds: dur,
+    countdownEndsAt: serverNowMs + COUNTDOWN_SECONDS * 1000,
+    roundEndsAt: serverNowMs + (COUNTDOWN_SECONDS + dur) * 1000,
   });
 }
 
 /**
- * Host starts the next round (2..5) with fresh cakes and a 10s countdown.
+ * Host starts the player-count round timer once the 3s countdown reaches 0.
+ */
+export async function beginActiveRound(
+  code: string,
+  serverNowMs: number,
+  roundDurationSeconds?: number,
+): Promise<void> {
+  const database = requireDb();
+  const dur = roundDurationSeconds ?? getRoundDurationSeconds(4);
+  await update(ref(database, `rooms/${code}/game`), {
+    phase: 'playing',
+    waitingForLoad: false,
+    roundDurationSeconds: dur,
+    roundEndsAt: serverNowMs + dur * 1000,
+  });
+}
+
+/**
+ * Host starts the next round (2..5) with fresh cakes and a 3s countdown.
  */
 export async function startNextRound(
   code: string,
@@ -242,17 +271,21 @@ export async function startNextRound(
     return;
   }
 
+  const roundDuration = getRoundDurationSeconds(players.length);
   const { cakes, secrets, roundStats } = buildRoundCakesAndSecrets(players, nextRound, serverNowMs);
 
   await update(ref(database, `rooms/${code}`), {
     'game/phase': 'countdown',
     'game/round': nextRound,
+    'game/waitingForLoad': false,
+    'game/roundDurationSeconds': roundDuration,
     'game/countdownEndsAt': serverNowMs + COUNTDOWN_SECONDS * 1000,
-    'game/roundEndsAt': serverNowMs + (COUNTDOWN_SECONDS + ROUND_DURATION_SECONDS) * 1000,
+    'game/roundEndsAt': serverNowMs + (COUNTDOWN_SECONDS + roundDuration) * 1000,
     'game/summaryEndsAt': 0,
     'game/cakes': cakes,
     'game/roundStats': roundStats,
     'game/busyMap': {},
+    'game/eliminatedUids': null,
     'game/negotiations': null,
     'game/actions': null,
     'game/lastEvent': null,
@@ -306,6 +339,7 @@ export async function hostResolveAction(
       if (!gameSnap.exists()) return;
       const game = gameSnap.val() as GameStateData;
       if (game.phase !== 'playing') return;
+      if (game.eliminatedUids?.[action.actorUid]) return;
 
       const cake = game.cakes?.[action.cakeId];
       if (!cake || cake.ownerUid !== action.actorUid || cake.exploded || cake.bitesLeft <= 0) {
@@ -363,17 +397,34 @@ export async function hostResolveAction(
           createdAt: serverNowMs,
         };
 
-        await update(ref(database, `rooms/${code}/game`), {
+        const bombUpdates: Record<string, unknown> = {
           [`cakes/${action.cakeId}/bitesLeft`]: 0,
           [`cakes/${action.cakeId}/exploded`]: true,
           [`scores/${action.actorUid}`]: newScore,
+          [`eliminatedUids/${action.actorUid}`]: true,
           [`roundStats/${action.actorUid}`]: {
             cleanBites: currentStat.cleanBites,
             bombsHit: currentStat.bombsHit + 1,
             roundDelta: currentStat.roundDelta + actualDelta,
           },
           lastEvent: ev,
+        };
+
+        // Close any active negotiation involving the eliminated player so nobody can trade/give with them
+        const negs = game.negotiations ?? {};
+        Object.values(negs).forEach((neg) => {
+          if (
+            neg.status === 'active' &&
+            (neg.initiatorUid === action.actorUid || neg.partnerUid === action.actorUid)
+          ) {
+            bombUpdates[`negotiations/${neg.id}/status`] = 'closed';
+            bombUpdates[`negotiations/${neg.id}/offer`] = null;
+            bombUpdates[`busyMap/${neg.initiatorUid}`] = null;
+            bombUpdates[`busyMap/${neg.partnerUid}`] = null;
+          }
         });
+
+        await update(ref(database, `rooms/${code}/game`), bombUpdates);
       } else {
         const nextBitesLeft = Math.max(0, cake.bitesLeft - 1);
         const newScore = currentScore + CLEAN_BITE_POINTS;
@@ -457,8 +508,9 @@ export async function hostResolveRoundTimeout(
     }
   });
 
+  const eliminated = game.eliminatedUids ?? {};
   Object.values(updatedCakes).forEach((cake) => {
-    if (cake.exploded || cake.bitesLeft <= 0) return;
+    if (cake.exploded || cake.bitesLeft <= 0 || eliminated[cake.ownerUid]) return;
     const secret = secrets[cake.id] ?? { bombBite: 0 };
     const startBite = cake.maxBites - cake.bitesLeft + 1;
     let score = updatedScores[cake.ownerUid] ?? 0;
@@ -528,9 +580,19 @@ export async function openNegotiation(
   serverNowMs: number,
 ): Promise<string> {
   const database = requireDb();
-  const busySnap = await get(ref(database, `rooms/${code}/game/busyMap`));
+  const [busySnap, elimSnap] = await Promise.all([
+    get(ref(database, `rooms/${code}/game/busyMap`)),
+    get(ref(database, `rooms/${code}/game/eliminatedUids`)),
+  ]);
   const busy = (busySnap.exists() ? busySnap.val() : {}) as Record<string, string | null>;
+  const eliminated = (elimSnap.exists() ? elimSnap.val() : {}) as Record<string, boolean>;
 
+  if (eliminated[initiatorUid]) {
+    throw new Error('Bu tur elendin, pazarlık yapamazsın.');
+  }
+  if (eliminated[partnerUid]) {
+    throw new Error('Bu oyuncu bu tur elendi, pasta verilemez.');
+  }
   if (busy[initiatorUid]) {
     throw new Error('Zaten başka bir pazarlıktasın.');
   }
@@ -609,7 +671,12 @@ export async function giveCakeInNegotiation(
   serverNowMs: number,
 ): Promise<void> {
   const database = requireDb();
-  const cakeSnap = await get(ref(database, `rooms/${code}/game/cakes/${cakeId}`));
+  const [cakeSnap, elimSnap] = await Promise.all([
+    get(ref(database, `rooms/${code}/game/cakes/${cakeId}`)),
+    get(ref(database, `rooms/${code}/game/eliminatedUids`)),
+  ]);
+  const eliminated = (elimSnap.exists() ? elimSnap.val() : {}) as Record<string, boolean>;
+  if (eliminated[fromUid] || eliminated[toUid]) return;
   if (!cakeSnap.exists()) return;
   const cake = cakeSnap.val() as CakeItem;
   if (cake.ownerUid !== fromUid || cake.exploded || cake.bitesLeft <= 0) return;
@@ -649,6 +716,9 @@ export async function proposeSwapOffer(
   serverNowMs: number,
 ): Promise<void> {
   const database = requireDb();
+  const elimSnap = await get(ref(database, `rooms/${code}/game/eliminatedUids`));
+  const eliminated = (elimSnap.exists() ? elimSnap.val() : {}) as Record<string, boolean>;
+  if (eliminated[fromUid] || eliminated[toUid]) return;
   const offer: TradeOffer = {
     id: makeId('off'),
     type: 'swap',
@@ -695,10 +765,16 @@ export async function respondSwapOffer(
     return;
   }
 
-  const [fromCakeSnap, toCakeSnap] = await Promise.all([
+  const [fromCakeSnap, toCakeSnap, elimSnap] = await Promise.all([
     get(ref(database, `rooms/${code}/game/cakes/${offer.fromCakeId}`)),
     get(ref(database, `rooms/${code}/game/cakes/${offer.toCakeId}`)),
+    get(ref(database, `rooms/${code}/game/eliminatedUids`)),
   ]);
+  const eliminated = (elimSnap.exists() ? elimSnap.val() : {}) as Record<string, boolean>;
+  if (eliminated[offer.fromUid] || eliminated[offer.toUid]) {
+    await update(ref(database, `rooms/${code}/game/negotiations/${negId}`), { offer: null });
+    return;
+  }
   if (!fromCakeSnap.exists() || !toCakeSnap.exists()) {
     await update(ref(database, `rooms/${code}/game/negotiations/${negId}`), { offer: null });
     return;
@@ -759,7 +835,12 @@ export async function directGiveCake(
   serverNowMs: number,
 ): Promise<boolean> {
   const database = requireDb();
-  const cakeSnap = await get(ref(database, `rooms/${code}/game/cakes/${cakeId}`));
+  const [cakeSnap, elimSnap] = await Promise.all([
+    get(ref(database, `rooms/${code}/game/cakes/${cakeId}`)),
+    get(ref(database, `rooms/${code}/game/eliminatedUids`)),
+  ]);
+  const eliminated = (elimSnap.exists() ? elimSnap.val() : {}) as Record<string, boolean>;
+  if (eliminated[fromUid] || eliminated[toUid]) return false;
   if (!cakeSnap.exists()) return false;
   const cake = cakeSnap.val() as CakeItem;
   if (cake.ownerUid !== fromUid || cake.exploded || cake.bitesLeft <= 0) return false;
@@ -788,10 +869,13 @@ export async function directSwapCakes(
   serverNowMs: number,
 ): Promise<boolean> {
   const database = requireDb();
-  const [fromSnap, toSnap] = await Promise.all([
+  const [fromSnap, toSnap, elimSnap] = await Promise.all([
     get(ref(database, `rooms/${code}/game/cakes/${fromCakeId}`)),
     get(ref(database, `rooms/${code}/game/cakes/${toCakeId}`)),
+    get(ref(database, `rooms/${code}/game/eliminatedUids`)),
   ]);
+  const eliminated = (elimSnap.exists() ? elimSnap.val() : {}) as Record<string, boolean>;
+  if (eliminated[fromUid] || eliminated[toUid]) return false;
   if (!fromSnap.exists() || !toSnap.exists()) return false;
   const fromCake = fromSnap.val() as CakeItem;
   const toCake = toSnap.val() as CakeItem;

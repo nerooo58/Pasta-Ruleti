@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Crown, Trophy, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeftRight, CakeSlice, Crown, Flame, Medal, Search, Trophy, Volume2, VolumeX } from 'lucide-react';
 import { soundFX } from '../audio/soundEffects';
 import {
   clearDisconnectCleanup,
@@ -12,6 +12,7 @@ import {
   type RoomPlayer,
 } from '../firebase/roomService';
 import {
+  armCountdown,
   beginActiveRound,
   closeNegotiation,
   directGiveCake,
@@ -41,7 +42,7 @@ import {
   getBotProactiveMessage,
   type BotSniffMemo,
 } from '../game/botAI';
-import { SNIFF_COST, type CakeItem, type GameStateData } from '../game/types';
+import { getRoundDurationSeconds, SNIFF_COST, type CakeItem, type GameStateData } from '../game/types';
 import { GameScene3D, type ExplosionTrigger, type ReactionTrigger } from './GameScene3D';
 import { NegotiationModal, PlayerPickerModal } from './NegotiationPanel';
 
@@ -82,6 +83,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [selectedCakeId, setSelectedCakeId] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [rankingOpen, setRankingOpen] = useState(false);
   const [isActing, setIsActing] = useState(false);
   const [boomFlash, setBoomFlash] = useState(false);
   const [explosionTrigger, setExplosionTrigger] = useState<ExplosionTrigger | null>(null);
@@ -90,6 +92,12 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     null,
   );
   const [sniffBanner, setSniffBanner] = useState<{ result: 'clean' | 'bomb' } | null>(null);
+  const [sceneReady, setSceneReady] = useState(false);
+  const [sceneProgress, setSceneProgress] = useState(8);
+  const [sceneLoadLabel, setSceneLoadLabel] = useState('Fırın hazırlanıyor...');
+  const [loadingFading, setLoadingFading] = useState(false);
+  const [loadingRemoved, setLoadingRemoved] = useState(false);
+  const mountTimeRef = useRef<number>(Date.now());
 
   const lastEventIdRef = useRef<string | null>(null);
   const lastSniffIdRef = useRef<string | null>(null);
@@ -115,6 +123,9 @@ export const GameScreen: React.FC<GameScreenProps> = ({
   const latestPlayersRef = useRef<RoomPlayer[]>([]);
   const latestServerOffsetRef = useRef<number>(0);
   const isActingRef = useRef(false);
+  const armedLoadKeyRef = useRef<string>('');
+  const timeoutRunningKeyRef = useRef<string>('');
+  const unmountedRef = useRef(false);
 
   const getServerNow = useCallback(() => Date.now() + serverOffsetMs, [serverOffsetMs]);
 
@@ -239,18 +250,94 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     void configureDisconnectCleanup(roomCode, currentUid, humanCount <= 1);
   }, [roomCode, currentUid, humanCount, Boolean(room)]);
 
-  // Live clock tick (every 250ms — smooth 1s countdown with fewer React re-renders on low-RAM tablets)
+  // Live clock tick (polls every 250ms, ONLY triggers re-render when the whole second changes — 4x fewer renders!)
   useEffect(() => {
     const interval = window.setInterval(() => {
-      setNowMs(Date.now() + serverOffsetMs);
+      const next = Date.now() + serverOffsetMs;
+      setNowMs((prev) => (Math.floor(prev / 1000) !== Math.floor(next / 1000) ? next : prev));
     }, 250);
     return () => window.clearInterval(interval);
   }, [serverOffsetMs]);
 
+  const handleLoadProgress = useCallback((progress: number, label: string) => {
+    setSceneProgress((prev) => Math.max(prev, progress));
+    setSceneLoadLabel(label);
+  }, []);
+
+  const handleSceneReady = useCallback(() => {
+    setSceneProgress(100);
+    setSceneLoadLabel('Hazır!');
+    setSceneReady(true);
+  }, []);
+
+  const handleSelectCake = useCallback((cakeId: string) => {
+    soundFX.playClick();
+    setSelectedCakeId(cakeId);
+  }, []);
+
+  const dataReady = Boolean(room && game);
+  const isFullyLoaded = dataReady && sceneReady;
+
+  // Fade out loading screen only once BOTH Firebase data AND warmed 3D scene (with entities) are ready
+  useEffect(() => {
+    if (loadingRemoved) return;
+    if (!isFullyLoaded) return;
+    const elapsed = Date.now() - mountTimeRef.current;
+    const settleDelay = Math.max(260, 420 - elapsed);
+    const fadeTimer = window.setTimeout(() => {
+      setLoadingFading(true);
+    }, settleDelay);
+    const removeTimer = window.setTimeout(() => {
+      setLoadingRemoved(true);
+    }, settleDelay + 340);
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(removeTimer);
+    };
+  }, [isFullyLoaded, loadingRemoved]);
+
+  // Safety fallback so a slow/unusual GPU driver can never hang the loading overlay forever
+  useEffect(() => {
+    const fallback = window.setTimeout(() => {
+      setSceneReady(true);
+    }, 14000);
+    return () => window.clearTimeout(fallback);
+  }, []);
+
+  // Host arms the 3-second countdown ONLY AFTER the loading screen finishes and starts fading out
+  useEffect(() => {
+    if (!isHost || !game || game.phase !== 'countdown' || !game.waitingForLoad) {
+      return;
+    }
+    if (!loadingFading) return;
+    const key = `${game.round}_${game.countdownEndsAt}`;
+    if (armedLoadKeyRef.current === key) return;
+    armedLoadKeyRef.current = key;
+    const roundDur = game.roundDurationSeconds ?? getRoundDurationSeconds(players.length);
+    void armCountdown(roomCode, getServerNow(), roundDur);
+  }, [isHost, game, loadingFading, roomCode, getServerNow, players.length]);
+
+  // Safety fallback: if host somehow hasn't armed countdown 12s after room+game loaded, arm anyway
+  useEffect(() => {
+    if (!isHost || !room || !game || game.phase !== 'countdown' || !game.waitingForLoad) return;
+    const timer = window.setTimeout(() => {
+      const g = latestGameRef.current;
+      if (!g || g.phase !== 'countdown' || !g.waitingForLoad) return;
+      const key = `${g.round}_${g.countdownEndsAt}`;
+      if (armedLoadKeyRef.current === key) return;
+      armedLoadKeyRef.current = key;
+      const roundDur = g.roundDurationSeconds ?? getRoundDurationSeconds(latestPlayersRef.current.length);
+      void armCountdown(roomCode, Date.now() + latestServerOffsetRef.current, roundDur);
+    }, 12000);
+    return () => window.clearTimeout(timer);
+  }, [isHost, Boolean(room), game?.phase, game?.round, game?.waitingForLoad, roomCode]);
+
   // Cleanup timers on unmount
   useEffect(() => {
     const pendingBotTimers = botTimersRef.current;
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
       if (sniffTimerRef.current !== null) window.clearTimeout(sniffTimerRef.current);
       if (waitingBounceTimerRef.current !== null) window.clearTimeout(waitingBounceTimerRef.current);
@@ -269,26 +356,111 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     });
   }, [isHost, game?.actions, roomCode, getServerNow]);
 
-  // Host timer phase transitions: countdown -> playing -> round_summary -> next round / finished
+  // Host timer phase transitions: countdown -> playing -> live auto-eat on timeout -> round_summary -> next round / finished
   useEffect(() => {
     if (!isHost || !game) return;
     const serverNow = nowMs;
 
-    if (game.phase === 'countdown' && serverNow >= game.countdownEndsAt) {
-      const key = `begin_${game.round}`;
-      if (phaseTriggerRef.current !== key) {
-        phaseTriggerRef.current = key;
-        void beginActiveRound(roomCode, serverNow);
+    if (game.phase === 'countdown') {
+      // Wait for loading screen to finish & armCountdown before starting Round 1!
+      if (game.waitingForLoad) return;
+      if (serverNow >= game.countdownEndsAt) {
+        const key = `begin_${game.round}`;
+        if (phaseTriggerRef.current !== key) {
+          phaseTriggerRef.current = key;
+          const roundDur = game.roundDurationSeconds ?? getRoundDurationSeconds(players.length);
+          void beginActiveRound(roomCode, serverNow, roundDur);
+        }
       }
     } else if (game.phase === 'playing') {
       const allCakes = Object.values(game.cakes ?? {});
+      const eliminated = game.eliminatedUids ?? {};
       const noneLeft =
-        allCakes.length > 0 && allCakes.every((c) => c.exploded || c.bitesLeft <= 0);
+        allCakes.length > 0 &&
+        allCakes.every((c) => c.exploded || c.bitesLeft <= 0 || Boolean(eliminated[c.ownerUid]));
       if (serverNow >= game.roundEndsAt) {
-        const key = `timeout_${game.round}`;
-        if (phaseTriggerRef.current !== key) {
-          phaseTriggerRef.current = key;
-          void hostResolveRoundTimeout(roomCode, players, serverNow);
+        const timeoutKey = `timeout_seq_${game.round}_${game.roundEndsAt}`;
+        if (timeoutRunningKeyRef.current !== timeoutKey) {
+          timeoutRunningKeyRef.current = timeoutKey;
+          const targetRound = game.round;
+
+          const sleep = (ms: number) =>
+            new Promise<void>((resolve) => {
+              const id = window.setTimeout(() => {
+                botTimersRef.current.delete(id);
+                resolve();
+              }, ms);
+              botTimersRef.current.add(id);
+            });
+
+          void (async () => {
+            // Live sequential auto-eat: eat remaining cakes one bite at a time so everyone watches!
+            for (let step = 0; step < 60; step++) {
+              if (unmountedRef.current) return;
+              const g = latestGameRef.current;
+              if (!g || g.phase !== 'playing' || g.round !== targetRound) return;
+
+              const elimMap = g.eliminatedUids ?? {};
+              const remaining = Object.values(g.cakes ?? {})
+                .filter((c) => !c.exploded && c.bitesLeft > 0 && !elimMap[c.ownerUid])
+                .sort(
+                  (a, b) =>
+                    a.ownerUid.localeCompare(b.ownerUid) ||
+                    a.createdAt - b.createdAt ||
+                    a.id.localeCompare(b.id),
+                );
+
+              if (remaining.length === 0) break;
+
+              const nextCake = remaining[0];
+              const prevEventId = g.lastEvent?.id ?? null;
+
+              try {
+                await submitGameAction(
+                  roomCode,
+                  true,
+                  { type: 'bite', actorUid: nextCake.ownerUid, cakeId: nextCake.id },
+                  Date.now() + latestServerOffsetRef.current,
+                );
+              } catch {
+                // Retry next step or break if state moved on
+              }
+
+              // Wait briefly for lastEvent snapshot to update so we know if it was a bomb
+              let wasBomb = false;
+              for (let w = 0; w < 6; w++) {
+                await sleep(60);
+                if (unmountedRef.current) return;
+                const after = latestGameRef.current;
+                if (!after || after.phase !== 'playing' || after.round !== targetRound) return;
+                if (after.lastEvent && after.lastEvent.id !== prevEventId) {
+                  wasBomb = after.lastEvent.type === 'bite_bomb';
+                  break;
+                }
+                const afterCake = after.cakes?.[nextCake.id];
+                if (afterCake?.exploded) {
+                  wasBomb = true;
+                  break;
+                }
+              }
+
+              await sleep(wasBomb ? 1250 : 680);
+            }
+
+            if (unmountedRef.current) return;
+            const gFinal = latestGameRef.current;
+            if (!gFinal || gFinal.phase !== 'playing' || gFinal.round !== targetRound) return;
+            await sleep(850);
+            if (unmountedRef.current) return;
+            const gConfirm = latestGameRef.current;
+            if (!gConfirm || gConfirm.phase !== 'playing' || gConfirm.round !== targetRound) return;
+
+            await hostResolveRoundTimeout(
+              roomCode,
+              latestPlayersRef.current,
+              Date.now() + latestServerOffsetRef.current,
+            );
+          })();
         }
       } else if (noneLeft) {
         const key = `all_eaten_${game.round}`;
@@ -353,11 +525,15 @@ export const GameScreen: React.FC<GameScreenProps> = ({
 
       const now = Date.now();
       const serverNow = now + latestServerOffsetRef.current;
+      // Pause Bot AI once round clock hits 00:00 so sequential live auto-eat owns the finale
+      if (serverNow >= g.roundEndsAt) return;
       const timeLeftSec = Math.max(0, (g.roundEndsAt - serverNow) / 1000);
       const busy = g.busyMap ?? {};
+      const eliminated = g.eliminatedUids ?? {};
       const allCakes = Object.values(g.cakes ?? {});
 
       bots.forEach((bot) => {
+        if (eliminated[bot.uid]) return;
         if (busy[bot.uid]) return;
         if (botBusyActingRef.current.has(bot.uid)) return;
 
@@ -400,7 +576,9 @@ export const GameScreen: React.FC<GameScreenProps> = ({
           (knowsBomb ? Math.random() < 0.78 : Math.random() < (hasSpareCake ? 0.42 : 0.28));
 
         if (canProactivelyTrade) {
-          const availableTargets = plist.filter((p) => p.uid !== bot.uid && !busy[p.uid]);
+          const availableTargets = plist.filter(
+            (p) => p.uid !== bot.uid && !busy[p.uid] && !eliminated[p.uid],
+          );
           // Prefer human player when available, otherwise trade/give with another bot
           const humanTargets = availableTargets.filter((p) => !p.isBot);
           const pool = humanTargets.length > 0 && Math.random() < 0.72 ? humanTargets : availableTargets;
@@ -738,14 +916,14 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     }
   }, [game?.lastEvent, players, currentUid, showToast]);
 
-  // Countdown tick-tock during last 3 seconds of pre-round countdown
+  // Countdown tick-tock during 3-second pre-round countdown (suppressed while waiting for load)
   const countdownLeft = useMemo(() => {
-    if (!game || game.phase !== 'countdown') return 0;
+    if (!game || game.phase !== 'countdown' || game.waitingForLoad || !loadingFading) return 0;
     return Math.max(0, Math.ceil((game.countdownEndsAt - nowMs) / 1000));
-  }, [game, nowMs]);
+  }, [game, nowMs, loadingFading]);
 
   useEffect(() => {
-    if (!game || game.phase !== 'countdown') {
+    if (!game || game.phase !== 'countdown' || game.waitingForLoad || !loadingFading) {
       lastTickRef.current = -1;
       return;
     }
@@ -753,7 +931,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
       lastTickRef.current = countdownLeft;
       soundFX.playTick(countdownLeft === 1);
     }
-  }, [game, countdownLeft]);
+  }, [game, countdownLeft, loadingFading]);
 
   // Victory sound & simple 2D confetti canvas on game finish
   useEffect(() => {
@@ -840,6 +1018,8 @@ export const GameScreen: React.FC<GameScreenProps> = ({
   // Group live cakes by owner
   const cakesMap = game?.cakes ?? {};
   const busyMap = game?.busyMap ?? {};
+  const eliminatedUids = game?.eliminatedUids ?? {};
+  const amEliminated = Boolean(eliminatedUids[currentUid]);
 
   const aliveCakesByOwner = useMemo(() => {
     const out: Record<string, CakeItem[]> = {};
@@ -900,22 +1080,38 @@ export const GameScreen: React.FC<GameScreenProps> = ({
   const partnerPlayer = partnerUid ? players.find((p) => p.uid === partnerUid) ?? null : null;
 
   const roundSecondsLeft = useMemo(() => {
-    if (!game) return 90;
-    if (game.phase === 'countdown') return 90;
+    const fallbackDuration = game?.roundDurationSeconds ?? getRoundDurationSeconds(players.length);
+    if (!game) return fallbackDuration;
+    if (game.phase === 'countdown') return fallbackDuration;
     if (game.phase !== 'playing') return 0;
     return Math.max(0, Math.ceil((game.roundEndsAt - nowMs) / 1000));
-  }, [game, nowMs]);
+  }, [game, nowMs, players.length]);
 
   const summarySecondsLeft = useMemo(() => {
     if (!game || game.phase !== 'round_summary') return 0;
     return Math.max(0, Math.ceil((game.summaryEndsAt - nowMs) / 1000));
   }, [game, nowMs]);
 
+  const isTimeoutResolving = Boolean(
+    game && game.phase === 'playing' && !game.waitingForLoad && nowMs >= game.roundEndsAt,
+  );
+
   const controlsLocked =
-    !game || game.phase !== 'playing' || Boolean(activeSession) || isActing;
+    !game ||
+    game.phase !== 'playing' ||
+    Boolean(activeSession) ||
+    isActing ||
+    amEliminated ||
+    isTimeoutResolving;
   const canBite = !controlsLocked && Boolean(selectedCakeId);
   const canTrade = !controlsLocked && players.length >= 2;
   const canSniff = !controlsLocked && Boolean(selectedCakeId) && myScore >= SNIFF_COST;
+
+  useEffect(() => {
+    if ((amEliminated || isTimeoutResolving) && pickerOpen) {
+      setPickerOpen(false);
+    }
+  }, [amEliminated, isTimeoutResolving, pickerOpen]);
 
   const selectedCake = selectedCakeId ? cakesMap[selectedCakeId] ?? null : null;
 
@@ -975,7 +1171,9 @@ export const GameScreen: React.FC<GameScreenProps> = ({
       }
 
       if (e.code === 'Escape') {
-        if (pickerOpen) {
+        if (rankingOpen) {
+          setRankingOpen(false);
+        } else if (pickerOpen) {
           setPickerOpen(false);
         } else if (activeSession && partnerUid) {
           soundFX.playClick();
@@ -1029,6 +1227,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    rankingOpen,
     pickerOpen,
     activeSession,
     partnerUid,
@@ -1136,8 +1335,18 @@ export const GameScreen: React.FC<GameScreenProps> = ({
       .sort((a, b) => b.score - a.score);
   }, [players, game?.scores]);
 
+  const combinedLoadProgress = Math.min(
+    100,
+    Math.round((room ? 12 : 0) + (game ? 13 : 0) + sceneProgress * 0.75),
+  );
+  const effectiveLoadLabel = !room
+    ? 'Oda bilgileri alınıyor...'
+    : !game
+      ? 'Oyun masası hazırlanıyor...'
+      : sceneLoadLabel;
+
   return (
-    <main className="relative h-dvh w-screen overflow-hidden bg-[#F1C2B2]">
+    <main className="relative h-dvh w-screen overflow-hidden bg-[#120A07]">
       {/* Isolated First-Person 3D Bakery Kitchen Viewport */}
       <GameScene3D
         players={players}
@@ -1148,11 +1357,49 @@ export const GameScreen: React.FC<GameScreenProps> = ({
         round={game?.round ?? 1}
         explosionTrigger={explosionTrigger}
         reactionTrigger={reactionTrigger}
-        onSelectCake={(cakeId) => {
-          soundFX.playClick();
-          setSelectedCakeId(cakeId);
-        }}
+        onSelectCake={handleSelectCake}
+        onLoadProgress={handleLoadProgress}
+        onSceneReady={handleSceneReady}
       />
+
+      {/* === STAGED GAME LOADING SCREEN (holds until Firebase + shaders + warm-up frames complete) === */}
+      {!loadingRemoved && (
+        <div
+          className={`fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#120A07] px-6 transition-opacity duration-300 ${
+            loadingFading ? 'pointer-events-none opacity-0' : 'opacity-100'
+          }`}
+          style={{
+            backgroundImage:
+              'radial-gradient(circle at 50% 42%, rgba(212,138,44,0.2) 0%, rgba(42,24,14,0.92) 45%, rgba(12,7,5,1) 100%)',
+          }}
+        >
+          <div className="relative flex h-20 w-20 items-center justify-center">
+            <div className="absolute inset-0 animate-spin rounded-full border-2 border-[#E6C078]/18 border-t-[#F2C349]" />
+            <div className="flex h-14 w-14 items-center justify-center rounded-full border border-[#E6C078]/40 bg-[#23150E] text-[#FFE099] shadow-[0_8px_24px_rgba(0,0,0,0.55)]">
+              <CakeSlice className="h-7 w-7" strokeWidth={2.1} />
+            </div>
+          </div>
+
+          <h2 className="font-display mt-5 text-xl font-bold tracking-wide text-[#FFF3DC] sm:text-2xl">
+            Pasta Ruleti
+          </h2>
+          <p className="mt-1 text-xs font-semibold text-[#D6BA92] sm:text-sm">
+            {effectiveLoadLabel}
+          </p>
+
+          <div className="mt-5 w-full max-w-[260px]">
+            <div className="h-2 overflow-hidden rounded-full border border-[#E6C078]/35 bg-[#23150E]">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-[#C8630B] via-[#F2C349] to-[#FFE79E] transition-all duration-300 ease-out"
+                style={{ width: `${Math.max(6, combinedLoadProgress)}%` }}
+              />
+            </div>
+            <p className="mt-1.5 text-center font-sans text-[11px] font-bold text-[#FFE099]/90 tabular-nums">
+              %{combinedLoadProgress}
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Brief fiery explosion screen flash with dark soot rim */}
       {boomFlash && (
@@ -1165,113 +1412,150 @@ export const GameScreen: React.FC<GameScreenProps> = ({
         />
       )}
 
-      {/* === TOP BAR HUD (solid/rgba surfaces — NO backdrop-filter over WebGL!) === */}
-      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 px-2.5 pt-2.5 sm:px-5 sm:pt-3.5">
-        {/* Left: Round & Timer */}
-        <div className="pointer-events-auto flex items-center gap-2">
-          <div className="rounded-2xl border-2 border-[#D9B16A] bg-[#FFF8EC]/95 px-3 py-1 shadow-[0_4px_12px_rgba(65,30,10,0.28)] sm:px-4 sm:py-1.5">
-            <span className="font-display text-[clamp(12px,2dvh,16px)] font-bold whitespace-nowrap text-[#7C3F1B] tabular-nums">
-              Tur {game?.round ?? 1}/{game?.totalRounds ?? 5}
-            </span>
-          </div>
-
-          <div
-            className={`rounded-2xl border-2 px-3 py-1 shadow-[0_4px_12px_rgba(65,30,10,0.28)] sm:px-4 sm:py-1.5 ${
+      {/* === COMPACT ESPRESSO & BRASS TOP HUD (zero backdrop-blur over WebGL!) === */}
+      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 px-2.5 pt-2 sm:px-4 sm:pt-3">
+        {/* Left: Single Sleek Round + Timer Capsule */}
+        <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-[#E6C078]/45 bg-[#1B110C]/80 px-3 py-1 shadow-[0_4px_14px_rgba(8,3,1,0.45)] sm:px-3.5 sm:py-1.5">
+          <span className="font-display text-[11px] font-bold tracking-wide whitespace-nowrap text-[#FFE099] tabular-nums sm:text-xs">
+            T{game?.round ?? 1}/{game?.totalRounds ?? 5}
+          </span>
+          <span className="h-3.5 w-px bg-[#E6C078]/30" />
+          <span
+            className={`font-display text-sm leading-none font-bold whitespace-nowrap tabular-nums sm:text-[15px] ${
               game?.phase === 'playing' && roundSecondsLeft <= 15
-                ? 'border-[#D94A56] bg-[#FFF0F1]/95 text-[#B42230]'
-                : 'border-[#D9B16A] bg-[#FFF8EC]/95 text-[#5A341C]'
+                ? 'text-[#FF8585]'
+                : 'text-[#FFF5E4]'
             }`}
           >
-            <span className="font-display text-[clamp(14px,2.3dvh,19px)] font-bold whitespace-nowrap tabular-nums">
-              {formatTime(roundSecondsLeft)}
-            </span>
-          </div>
+            {formatTime(roundSecondsLeft)}
+          </span>
         </div>
 
-        {/* Center: Player Score Badges */}
-        <div className="pointer-events-auto hidden max-w-[54vw] items-center justify-center gap-1.5 overflow-x-auto sm:flex">
-          {players.map((p) => {
-            const pScore = game?.scores?.[p.uid] ?? 0;
-            const isBusy = Boolean(busyMap[p.uid]);
-            const isSelf = p.uid === currentUid;
-            return (
+        {/* Right: Compact Ranking Dropdown Toggle + Sound Toggle */}
+        <div className="pointer-events-auto relative flex items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.playClick();
+              setRankingOpen((prev) => !prev);
+            }}
+            aria-label="Sıralama"
+            aria-expanded={rankingOpen}
+            className={`relative flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border shadow-[0_4px_12px_rgba(8,3,1,0.45)] transition-transform hover:brightness-110 active:translate-y-[1px] sm:h-10 sm:w-10 ${
+              rankingOpen
+                ? 'border-[#F7CC5E] bg-[#F2C349] text-[#2A1606]'
+                : 'border-[#E6C078]/45 bg-[#1B110C]/80 text-[#FFE2A0]'
+            }`}
+          >
+            <Trophy className="h-4 w-4 sm:h-[18px] sm:w-[18px]" strokeWidth={2.3} />
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleSound}
+            aria-label={soundEnabled ? 'Sesi Kapat' : 'Sesi Aç'}
+            className="relative flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[#E6C078]/45 bg-[#1B110C]/80 text-[#FFE2A0] shadow-[0_4px_12px_rgba(8,3,1,0.45)] transition-transform hover:brightness-110 active:translate-y-[1px] sm:h-10 sm:w-10"
+          >
+            {soundEnabled ? (
+              <Volume2 className="h-4 w-4 sm:h-[18px] sm:w-[18px]" strokeWidth={2.3} />
+            ) : (
+              <VolumeX className="h-4 w-4 opacity-75 sm:h-[18px] sm:w-[18px]" strokeWidth={2.3} />
+            )}
+          </button>
+
+          {/* Translucent Compact Vertical Ranking Popover */}
+          {rankingOpen && (
+            <>
               <div
-                key={p.uid}
-                className={`flex items-center gap-1.5 rounded-xl border-2 px-2.5 py-1 shadow-sm ${
-                  isSelf
-                    ? 'border-[#D6A044] bg-[#FFFDF8]/95'
-                    : 'border-[#E0C293] bg-[#FFF6E5]/95'
-                }`}
-              >
-                <span
-                  className={`h-2.5 w-2.5 shrink-0 rounded-full ${COLOR_DOT_BG[p.color]}`}
-                />
-                <span className="font-display max-w-[74px] truncate text-xs font-bold text-[#5A341C]">
-                  {p.name}
-                </span>
-                {p.isBot && (
-                  <span className="rounded bg-[#6B3D1E] px-1 py-0.5 text-[8px] leading-none font-bold text-[#FFE49A]">
-                    BOT
-                  </span>
-                )}
-                <span className="font-display text-xs font-bold text-[#9A3356] tabular-nums">
-                  {pScore}
-                </span>
-                {isBusy && (
-                  <span className="rounded bg-[#FBE3E5] px-1.5 py-0.2 text-[10px] font-extrabold text-[#B22B39]">
-                    Meşgul
-                  </span>
-                )}
+                className="fixed inset-0 z-20"
+                onClick={() => setRankingOpen(false)}
+                aria-hidden="true"
+              />
+              <div className="absolute top-11 right-0 z-30 w-52 rounded-2xl border border-[#F0CA7A]/45 bg-[#1B100B]/82 p-2 shadow-[0_12px_30px_rgba(8,3,1,0.6)] sm:top-12 sm:w-56">
+                <p className="font-display mb-1.5 px-1.5 text-[10px] font-bold tracking-widest text-[#FFE2A2]/90 uppercase">
+                  Sıralama
+                </p>
+                <div className="space-y-1">
+                  {finalStandings.map((p, idx) => {
+                    const isElim = Boolean(eliminatedUids[p.uid]);
+                    const isBusy = Boolean(busyMap[p.uid]);
+                    const isSelf = p.uid === currentUid;
+                    return (
+                      <div
+                        key={p.uid}
+                        className={`flex items-center justify-between gap-2 rounded-xl px-2 py-1 ${
+                          isSelf
+                            ? 'bg-[#FFE29E]/20 ring-1 ring-[#F2C349]/50'
+                            : 'bg-white/[0.06]'
+                        } ${isElim ? 'opacity-65' : ''}`}
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="font-display w-4 shrink-0 text-[11px] font-bold text-[#F6CB6C] tabular-nums">
+                            {idx + 1}.
+                          </span>
+                          <span
+                            className={`h-2 w-2 shrink-0 rounded-full ${
+                              isElim ? 'bg-[#5A4D48]' : COLOR_DOT_BG[p.color]
+                            }`}
+                          />
+                          <span
+                            className={`font-display truncate text-xs font-bold text-[#FFF5E4] ${
+                              isElim ? 'line-through opacity-75' : ''
+                            }`}
+                          >
+                            {p.name}
+                          </span>
+                          {p.isBot && (
+                            <span className="shrink-0 rounded bg-[#6B3D1E]/90 px-1 py-0.5 text-[8px] leading-none font-bold text-[#FFE49A]">
+                              BOT
+                            </span>
+                          )}
+                          {isElim && (
+                            <span className="shrink-0 rounded bg-[#6B221F]/85 px-1 py-0.5 text-[8px] leading-none font-bold text-[#FFD2C9]">
+                              Elendi
+                            </span>
+                          )}
+                          {!isElim && isBusy && (
+                            <span className="shrink-0 rounded bg-[#6E2A32]/85 px-1 py-0.5 text-[8px] leading-none font-bold text-[#FFC0C8]">
+                              Meşgul
+                            </span>
+                          )}
+                        </div>
+                        <span className="font-display shrink-0 text-xs font-bold text-[#FFE19A] tabular-nums">
+                          {p.score}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-            );
-          })}
-        </div>
-
-        {/* Right: Sound Toggle */}
-        <button
-          type="button"
-          onClick={onToggleSound}
-          aria-label={soundEnabled ? 'Sesi Kapat' : 'Sesi Aç'}
-          className="pointer-events-auto relative flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full border-2 border-[#D4B185] bg-gradient-to-b from-[#FFFDF7] via-[#F7E5C8] to-[#E5C69A] text-[#7D4F27] shadow-[0_3px_0_#C29B6B,0_6px_12px_rgba(88,43,16,0.28)] hover:brightness-105 active:translate-y-[1px] sm:h-11 sm:w-11"
-        >
-          {soundEnabled ? (
-            <Volume2 className="h-5 w-5" strokeWidth={2.5} />
-          ) : (
-            <VolumeX className="h-5 w-5 opacity-80" strokeWidth={2.5} />
+            </>
           )}
-        </button>
+        </div>
       </header>
 
-      {/* Compact mobile score strip below top bar on narrow screens */}
-      <div className="pointer-events-none absolute inset-x-0 top-13 z-20 flex justify-center gap-1 px-2 sm:hidden">
-        {players.map((p) => (
-          <div
-            key={p.uid}
-            className="flex items-center gap-1 rounded-lg border border-[#D9B886] bg-[#FFF8EC]/95 px-1.5 py-0.5 text-[10px] font-bold text-[#5A341C] shadow-sm"
-          >
-            <span className={`h-2 w-2 rounded-full ${COLOR_DOT_BG[p.color]}`} />
-            <span className="max-w-[44px] truncate">{p.name}</span>
-            {p.isBot && (
-              <span className="rounded bg-[#6B3D1E] px-1 text-[8px] leading-tight font-bold text-[#FFE49A]">
-                B
-              </span>
-            )}
-            <span className="text-[#9A3356] tabular-nums">{game?.scores?.[p.uid] ?? 0}</span>
-            {busyMap[p.uid] && <span className="text-[9px] text-[#B22B39]">•M</span>}
-          </div>
-        ))}
-      </div>
-
-      {/* === 10-SECOND PRE-ROUND COUNTDOWN OVERLAY === */}
-      {game?.phase === 'countdown' && countdownLeft > 0 && (
+      {/* === 3-SECOND PRE-ROUND COUNTDOWN OVERLAY (starts only after loading completes) === */}
+      {game?.phase === 'countdown' && !game.waitingForLoad && loadingFading && countdownLeft > 0 && (
         <div className="pointer-events-none fixed inset-0 z-25 flex flex-col items-center justify-center">
-          <div className="rounded-3xl border-[3px] border-[#FCE07A] bg-[#452110]/78 px-8 py-4 text-center shadow-[0_14px_38px_rgba(30,12,4,0.45)] sm:px-12 sm:py-6">
-            <p className="font-display text-sm font-bold tracking-wider text-[#FFE29C] sm:text-base">
-              Tur {game.round} Başlıyor
+          <div className="rounded-3xl border border-[#F2CB70]/60 bg-[#1A0F0A]/82 px-8 py-4 text-center shadow-[0_14px_38px_rgba(10,4,1,0.55)] sm:px-10 sm:py-5">
+            <p className="font-display text-xs font-bold tracking-widest text-[#FFE29C] uppercase sm:text-sm">
+              Tur {game.round}
             </p>
-            <p className="font-display text-[clamp(58px,16dvh,112px)] leading-none font-bold text-white tabular-nums drop-shadow-[0_4px_12px_rgba(0,0,0,0.45)]">
+            <p className="font-display text-[clamp(52px,14dvh,96px)] leading-none font-bold text-[#FFF9EC] tabular-nums drop-shadow-[0_4px_12px_rgba(0,0,0,0.45)]">
               {countdownLeft}
             </p>
+          </div>
+        </div>
+      )}
+
+      {/* === LIVE AUTO-EAT TIMEOUT BANNER (while remaining cakes are eaten before summary) === */}
+      {isTimeoutResolving && (
+        <div className="pointer-events-none fixed top-12 left-1/2 z-30 -translate-x-1/2 sm:top-14">
+          <div className="flex items-center gap-2 rounded-full border border-[#F2C349]/55 bg-[#1B110C]/88 px-4 py-1.5 shadow-[0_10px_28px_rgba(8,3,1,0.6)]">
+            <Flame className="h-3.5 w-3.5 shrink-0 animate-pulse text-[#FF9B42]" strokeWidth={2.4} />
+            <span className="font-display text-xs font-bold whitespace-nowrap text-[#FFE5A4] sm:text-[13px]">
+              Süre Bitti! Kalan pastalar yeniliyor...
+            </span>
           </div>
         </div>
       )}
@@ -1308,12 +1592,18 @@ export const GameScreen: React.FC<GameScreenProps> = ({
         </div>
       )}
 
-      {/* === BOTTOM CENTER ACTION DOCK (3 Main Glossy Buttons) === */}
-      <div className="pointer-events-none fixed inset-x-0 bottom-2.5 z-20 flex flex-col items-center gap-1.5 px-2 sm:bottom-4 sm:gap-2">
+      {/* === COMPACT BOTTOM ACTION DOCK (Slim Smoked-Espresso & Brass Bar) === */}
+      <div className="pointer-events-none fixed inset-x-0 bottom-2 z-20 flex flex-col items-center gap-1.5 px-2 sm:bottom-3">
+        {/* Eliminated notice for current round */}
+        {amEliminated && game?.phase === 'playing' && (
+          <div className="rounded-full border border-[#E8988A]/55 bg-[#2A130F]/86 px-3.5 py-0.5 text-[11px] font-bold text-[#FFD5C8] shadow-md">
+            Bombayla elendin — Yeni tur bekleniyor
+          </div>
+        )}
+
         {/* Compact Cake Switcher when player holds 2+ cakes */}
         {myAliveCakes.length > 1 && (
-          <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border-2 border-[#DEC295] bg-[#FFF7E8]/95 px-2.5 py-1 shadow-md">
-            <span className="text-[11px] font-extrabold text-[#7D502B]">Pasta:</span>
+          <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-[#E6C078]/35 bg-[#1B110C]/80 px-2 py-0.5 shadow-md">
             {myAliveCakes.map((c, idx) => {
               const active = c.id === selectedCakeId;
               return (
@@ -1324,100 +1614,83 @@ export const GameScreen: React.FC<GameScreenProps> = ({
                     soundFX.playClick();
                     setSelectedCakeId(c.id);
                   }}
-                  className={`cursor-pointer rounded-lg border-2 px-2 py-0.5 text-[11px] font-bold tabular-nums ${
+                  className={`cursor-pointer rounded-full px-2 py-0.5 text-[10px] font-bold tabular-nums transition-colors ${
                     active
-                      ? 'border-[#C8740D] bg-[#FFE4B5] text-[#5C3107]'
-                      : 'border-[#E2CBA5] bg-white text-[#7A5431]'
+                      ? 'bg-[#F2C349] text-[#2A1606]'
+                      : 'text-[#FFE2B8]/80 hover:bg-white/10'
                   }`}
                 >
-                  #{idx + 1} ({c.bitesLeft}/3)
+                  #{idx + 1} · {c.bitesLeft}/3
                 </button>
               );
             })}
           </div>
         )}
 
-        {/* The 3 Core Action Buttons */}
-        <div className="pointer-events-auto flex flex-nowrap items-center justify-center gap-2 sm:gap-4">
-          {/* 1. Green Isırık Al */}
-          <div className="rounded-2xl border border-[#E1C8A3] bg-[#F7E8D0]/95 p-[3px] shadow-[0_6px_16px_rgba(48,22,8,0.3)] sm:p-[4px]">
-            <button
-              type="button"
-              disabled={!canBite}
-              onClick={handleBite}
-              className={`font-display relative flex h-[clamp(42px,6.4dvh,54px)] items-center justify-center overflow-hidden rounded-xl border-b-[4px] border-[#1D6710] bg-gradient-to-b from-[#59C93C] via-[#3DA823] to-[#267F14] px-[clamp(14px,3vw,30px)] text-[clamp(14px,2.3dvh,20px)] font-bold whitespace-nowrap text-white shadow-[inset_0_2px_0_rgba(255,255,255,0.45)] transition-all duration-150 ${
-                canBite
-                  ? 'cursor-pointer hover:brightness-105 active:translate-y-[2px] active:border-b-[2px]'
-                  : 'cursor-not-allowed opacity-45'
-              }`}
-            >
-              <span className="pointer-events-none absolute inset-x-2 top-1 h-[36%] rounded-full bg-white/25" />
-              <span className="relative flex items-center gap-1.5 drop-shadow-[0_1px_1px_rgba(12,56,6,0.45)]">
-                <span>Isırık Al</span>
-                {selectedCake && !selectedCake.exploded && selectedCake.bitesLeft > 0 && (
-                  <span className="rounded bg-black/20 px-1.5 py-0.5 font-sans text-[11px] leading-none font-extrabold tabular-nums">
-                    {selectedCake.bitesLeft}/{selectedCake.maxBites}
-                  </span>
-                )}
-                <kbd className="hidden rounded bg-black/20 px-1.5 py-0.5 font-sans text-[10px] font-bold md:inline">
-                  E
-                </kbd>
+        {/* Sleek single-pill dock with 3 compact buttons */}
+        <div className="pointer-events-auto flex flex-nowrap items-center justify-center gap-1.5 rounded-2xl border border-[#E6C078]/35 bg-[#180E0A]/78 p-1 shadow-[0_8px_22px_rgba(8,3,1,0.5)] sm:gap-2 sm:p-1.5">
+          {/* 1. Isır (Emerald) */}
+          <button
+            type="button"
+            disabled={!canBite}
+            onClick={handleBite}
+            className={`font-display relative flex h-9 items-center justify-center gap-1.5 rounded-xl border-b-[2px] border-[#1A590E] bg-gradient-to-b from-[#4FC037] to-[#288216] px-3.5 text-sm font-bold whitespace-nowrap text-white transition-all duration-100 sm:h-10 sm:px-5 sm:text-[15px] ${
+              canBite
+                ? 'cursor-pointer hover:brightness-110 active:translate-y-[1px] active:border-b-0'
+                : 'cursor-not-allowed opacity-40'
+            }`}
+          >
+            <Flame className="h-3.5 w-3.5 opacity-90 sm:h-4 sm:w-4" strokeWidth={2.5} />
+            <span>Isır</span>
+            {selectedCake && !selectedCake.exploded && selectedCake.bitesLeft > 0 && (
+              <span className="rounded bg-black/25 px-1 py-0.5 font-sans text-[10px] leading-none font-extrabold tabular-nums">
+                {selectedCake.bitesLeft}/{selectedCake.maxBites}
               </span>
-            </button>
-          </div>
+            )}
+            <kbd className="hidden rounded bg-black/25 px-1 py-0.5 font-sans text-[9px] leading-none font-bold md:inline">
+              E
+            </kbd>
+          </button>
 
-          {/* 2. Orange-Caramel Takasla */}
-          <div className="rounded-2xl border border-[#E1C8A3] bg-[#F8ECDA]/95 p-[3px] shadow-[0_6px_16px_rgba(48,22,8,0.3)] sm:p-[4px]">
-            <button
-              type="button"
-              disabled={!canTrade}
-              onClick={handleOpenTradePicker}
-              className={`font-display relative flex h-[clamp(42px,6.4dvh,54px)] items-center justify-center overflow-hidden rounded-xl border-b-[4px] border-[#9F4B05] bg-gradient-to-b from-[#FAB243] via-[#EC8B1E] to-[#CA670C] px-[clamp(14px,3vw,30px)] text-[clamp(14px,2.3dvh,20px)] font-bold whitespace-nowrap text-white shadow-[inset_0_2px_0_rgba(255,255,255,0.45)] transition-all duration-150 ${
-                canTrade
-                  ? 'cursor-pointer hover:brightness-105 active:translate-y-[2px] active:border-b-[2px]'
-                  : 'cursor-not-allowed opacity-45'
-              }`}
-            >
-              <span className="pointer-events-none absolute inset-x-2 top-1 h-[36%] rounded-full bg-white/25" />
-              <span className="relative drop-shadow-[0_1px_1px_rgba(92,38,4,0.4)]">
-                Takasla
-                <kbd className="ml-1.5 hidden rounded bg-black/20 px-1.5 py-0.5 font-sans text-[10px] font-bold md:inline">
-                  T
-                </kbd>
-              </span>
-            </button>
-          </div>
+          {/* 2. Takas (Amber-Caramel) */}
+          <button
+            type="button"
+            disabled={!canTrade}
+            onClick={handleOpenTradePicker}
+            className={`font-display relative flex h-9 items-center justify-center gap-1.5 rounded-xl border-b-[2px] border-[#8D4104] bg-gradient-to-b from-[#F5A836] to-[#C8630B] px-3.5 text-sm font-bold whitespace-nowrap text-white transition-all duration-100 sm:h-10 sm:px-5 sm:text-[15px] ${
+              canTrade
+                ? 'cursor-pointer hover:brightness-110 active:translate-y-[1px] active:border-b-0'
+                : 'cursor-not-allowed opacity-40'
+            }`}
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5 opacity-90 sm:h-4 sm:w-4" strokeWidth={2.5} />
+            <span>Takas</span>
+            <kbd className="hidden rounded bg-black/25 px-1 py-0.5 font-sans text-[9px] leading-none font-bold md:inline">
+              T
+            </kbd>
+          </button>
 
-          {/* 3. Pink Kokla (with 75 puan badge) */}
-          <div className="relative rounded-2xl border border-[#E1C8A3] bg-[#FCEBF0]/95 p-[3px] shadow-[0_6px_16px_rgba(48,22,8,0.3)] sm:p-[4px]">
-            <span className="font-display pointer-events-none absolute -top-2.5 right-2 z-10 rounded-full border border-[#FFF5F8] bg-[#8E2248] px-2 py-0.5 text-[10px] leading-none font-bold text-white shadow-sm tabular-nums">
-              75 puan
+          {/* 3. Kokla (Berry Rose with inline 75p cost) */}
+          <button
+            type="button"
+            disabled={!canSniff}
+            onClick={handleSniff}
+            className={`font-display relative flex h-9 items-center justify-center gap-1.5 rounded-xl border-b-[2px] border-[#8A1E47] bg-gradient-to-b from-[#EE6C9C] to-[#C42D62] px-3.5 text-sm font-bold whitespace-nowrap text-white transition-all duration-100 sm:h-10 sm:px-5 sm:text-[15px] ${
+              canSniff
+                ? 'cursor-pointer hover:brightness-110 active:translate-y-[1px] active:border-b-0'
+                : 'cursor-not-allowed opacity-40'
+            }`}
+          >
+            <Search className="h-3.5 w-3.5 opacity-90 sm:h-4 sm:w-4" strokeWidth={2.5} />
+            <span>Kokla</span>
+            <span className="rounded bg-black/25 px-1 py-0.5 font-sans text-[10px] leading-none font-extrabold tabular-nums">
+              75p
             </span>
-            <button
-              type="button"
-              disabled={!canSniff}
-              onClick={handleSniff}
-              className={`font-display relative flex h-[clamp(42px,6.4dvh,54px)] items-center justify-center overflow-hidden rounded-xl border-b-[4px] border-[#9E2452] bg-gradient-to-b from-[#FF8BB4] via-[#F25A8E] to-[#CC3267] px-[clamp(14px,3vw,30px)] text-[clamp(14px,2.3dvh,20px)] font-bold whitespace-nowrap text-white shadow-[inset_0_2px_0_rgba(255,255,255,0.45)] transition-all duration-150 ${
-                canSniff
-                  ? 'cursor-pointer hover:brightness-105 active:translate-y-[2px] active:border-b-[2px]'
-                  : 'cursor-not-allowed opacity-45'
-              }`}
-            >
-              <span className="pointer-events-none absolute inset-x-2 top-1 h-[36%] rounded-full bg-white/25" />
-              <span className="relative drop-shadow-[0_1px_1px_rgba(92,14,42,0.45)]">
-                Kokla
-                <kbd className="ml-1.5 hidden rounded bg-black/20 px-1.5 py-0.5 font-sans text-[10px] font-bold md:inline">
-                  K
-                </kbd>
-              </span>
-            </button>
-          </div>
+            <kbd className="hidden rounded bg-black/25 px-1 py-0.5 font-sans text-[9px] leading-none font-bold md:inline">
+              K
+            </kbd>
+          </button>
         </div>
-
-        {/* Subtle desktop-only keyboard/mouse legend */}
-        <p className="font-body hidden text-[11px] font-bold text-[#FFF8EC] drop-shadow-[0_1px_2px_rgba(38,16,4,0.85)] md:block">
-          Fare: sürükle/tıkla · Tekerlek: yakınlaştır · WASD/Oklar: bak · E/Space: Isır · T: Takas · K: Kokla · M: Ses
-        </p>
       </div>
 
       {/* === PLAYER PICKER MODAL === */}
@@ -1426,13 +1699,14 @@ export const GameScreen: React.FC<GameScreenProps> = ({
         players={players}
         currentUid={currentUid}
         busyMap={busyMap}
+        eliminatedUids={eliminatedUids}
         cakesByOwner={aliveCakesByOwner}
         onSelectPartner={handleSelectPartner}
         onClose={() => setPickerOpen(false)}
       />
 
       {/* === NEGOTIATION & CHAT MODAL === */}
-      {activeSession && partnerPlayer && selfPlayer && game?.phase === 'playing' && (
+      {activeSession && partnerPlayer && selfPlayer && game?.phase === 'playing' && !isTimeoutResolving && (
         <NegotiationModal
           session={activeSession}
           currentUid={currentUid}
@@ -1448,100 +1722,189 @@ export const GameScreen: React.FC<GameScreenProps> = ({
         />
       )}
 
-      {/* === ROUND SUMMARY OVERLAY (5s) === */}
-      {game?.phase === 'round_summary' && (
-        <div className="fixed inset-0 z-35 flex items-center justify-center bg-[#2A150E]/65 p-3">
-          <div className="w-full max-w-md rounded-3xl border-[3px] border-[#E0B76A] bg-[#FFF8EC] p-5 text-center shadow-[0_20px_50px_rgba(25,10,4,0.5)]">
-            <h2 className="font-display text-xl font-bold text-[#9A3356] sm:text-2xl">
-              Tur {game.round} Sonu Özeti
-            </h2>
-            <div className="mt-3 space-y-2">
-              {(game.lastSummary ?? []).map((entry) => (
-                <div
-                  key={entry.uid}
-                  className="flex items-center justify-between rounded-2xl border-2 border-[#E7CEA7] bg-[#FFFDF8] px-3.5 py-2"
-                >
-                  <div className="text-left">
-                    <p className="font-display flex items-center gap-1.5 text-sm font-bold text-[#5A341C]">
-                      <span>{entry.name}</span>
-                      {playersByUid[entry.uid]?.isBot && (
-                        <span className="rounded bg-[#6B3D1E] px-1 py-0.5 text-[9px] leading-none font-bold text-[#FFE49A]">
-                          BOT
-                        </span>
-                      )}
-                    </p>
-                    <p className="text-[11px] font-bold text-[#8E6947] tabular-nums">
-                      {entry.cleanBites} temiz · {entry.bombsHit} bomba
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <p
-                      className={`font-display text-sm font-bold tabular-nums ${
-                        entry.roundDelta >= 0 ? 'text-[#287D18]' : 'text-[#B82532]'
+      {/* === ROUND SUMMARY OVERLAY (5s — Smoked-Espresso & Antique Brass) === */}
+      {game?.phase === 'round_summary' && (() => {
+        const sortedSummary = [...(game.lastSummary ?? [])].sort(
+          (a, b) => b.totalScore - a.totalScore,
+        );
+        const progressPct = Math.max(0, Math.min(100, (summarySecondsLeft / 5) * 100));
+        return (
+          <div className="fixed inset-0 z-35 flex items-center justify-center bg-[#0C0604]/70 p-3">
+            <div className="w-full max-w-md rounded-2xl border border-[#E6C078]/50 bg-[#1B110C]/95 p-4 text-center shadow-[0_22px_54px_rgba(4,2,1,0.75)] sm:p-5">
+              <div className="flex items-center justify-center gap-2">
+                <span className="h-px w-8 bg-gradient-to-r from-transparent to-[#E6C078]/60" />
+                <span className="font-display text-[11px] font-bold tracking-widest text-[#FFE099] uppercase">
+                  Tur {game.round}/{game.totalRounds}
+                </span>
+                <span className="h-px w-8 bg-gradient-to-l from-transparent to-[#E6C078]/60" />
+              </div>
+              <h2 className="font-display mt-0.5 text-lg font-bold text-[#FFF3DC] sm:text-xl">
+                Tur Özeti
+              </h2>
+
+              <div className="mt-3 space-y-1.5">
+                {sortedSummary.map((entry, idx) => {
+                  const playerMeta = playersByUid[entry.uid];
+                  const isSelf = entry.uid === currentUid;
+                  return (
+                    <div
+                      key={entry.uid}
+                      className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 ${
+                        isSelf
+                          ? 'border-[#F2C349]/55 bg-[#332212]/90'
+                          : idx === 0
+                            ? 'border-[#E6C078]/35 bg-[#2A1C13]/90'
+                            : 'border-white/[0.09] bg-white/[0.04]'
                       }`}
                     >
-                      {entry.roundDelta >= 0 ? `+${entry.roundDelta}` : entry.roundDelta}
-                    </p>
-                    <p className="text-[11px] font-extrabold text-[#7D4B24] tabular-nums">
-                      Toplam: {entry.totalScore}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
-            <p className="font-body mt-3 text-xs font-extrabold text-[#8A5A32] tabular-nums">
-              {game.round < game.totalRounds
-                ? `Sonraki tur ${summarySecondsLeft} sn içinde başlıyor...`
-                : `Final sonuçları ${summarySecondsLeft} sn içinde...`}
-            </p>
-          </div>
-        </div>
-      )}
+                      <div className="flex min-w-0 items-center gap-2.5 text-left">
+                        <span
+                          className={`font-display flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold tabular-nums ${
+                            idx === 0
+                              ? 'bg-[#F2C349] text-[#2A1606]'
+                              : idx === 1
+                                ? 'bg-[#C9C2B8] text-[#241E1A]'
+                                : idx === 2
+                                  ? 'bg-[#B97B48] text-[#24140A]'
+                                  : 'bg-white/10 text-[#D8C1A2]'
+                          }`}
+                        >
+                          {idx + 1}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="font-display flex items-center gap-1.5 truncate text-xs font-bold text-[#FFF4E0] sm:text-[13px]">
+                            {playerMeta && (
+                              <span
+                                className={`h-2.5 w-2.5 shrink-0 rounded-full ${COLOR_DOT_BG[playerMeta.color]}`}
+                              />
+                            )}
+                            <span className="truncate">{entry.name}</span>
+                            {playerMeta?.isBot && (
+                              <span className="shrink-0 rounded bg-[#6B3D1E]/95 px-1 py-0.5 text-[8px] leading-none font-bold text-[#FFE49A]">
+                                BOT
+                              </span>
+                            )}
+                          </p>
+                          <div className="mt-0.5 flex items-center gap-1.5 text-[10px] font-bold tabular-nums">
+                            <span className="rounded bg-[#1F4A17]/80 px-1.5 py-0.5 text-[#AEEFA0]">
+                              {entry.cleanBites} temiz
+                            </span>
+                            {entry.bombsHit > 0 && (
+                              <span className="rounded bg-[#5E1D21]/85 px-1.5 py-0.5 text-[#FFBDB9]">
+                                {entry.bombsHit} bomba
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
 
-      {/* === FINAL VICTORY SCREEN (End of Round 5) === */}
+                      <div className="shrink-0 text-right">
+                        <p
+                          className={`font-display text-sm leading-tight font-bold tabular-nums ${
+                            entry.roundDelta >= 0 ? 'text-[#7EE86B]' : 'text-[#FF8585]'
+                          }`}
+                        >
+                          {entry.roundDelta >= 0 ? `+${entry.roundDelta}` : entry.roundDelta}
+                        </p>
+                        <p className="text-[10px] font-bold text-[#D9BE96] tabular-nums">
+                          Toplam {entry.totalScore}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="mt-3.5">
+                <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.08]">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-[#C8630B] via-[#F2C349] to-[#FFE79E] transition-all duration-300 ease-linear"
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+                <p className="mt-1.5 text-[11px] font-semibold text-[#C9AF8B] tabular-nums">
+                  {game.round < game.totalRounds
+                    ? `Sonraki tur ${summarySecondsLeft} sn içinde başlıyor...`
+                    : `Final sonuçları ${summarySecondsLeft} sn içinde...`}
+                </p>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* === FINAL VICTORY SCREEN (End of Round 5 — Candlelit Champion Card) === */}
       {game?.phase === 'finished' && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#2A150E]/70 p-3">
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#0B0503]/76 p-3">
           <canvas
             ref={confettiCanvasRef}
             className="pointer-events-none absolute inset-0 h-full w-full"
           />
-          <div className="relative z-10 w-full max-w-md rounded-3xl border-[3px] border-[#F2C349] bg-[#FFF8EC] p-5 text-center shadow-[0_22px_54px_rgba(20,8,2,0.55)]">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border-2 border-[#FFF3BE] bg-gradient-to-b from-[#FFD75E] to-[#D48A10] text-[#6B3C04] shadow-md">
-              <Trophy className="h-6 w-6" strokeWidth={2.5} />
+          <div
+            className="relative z-10 w-full max-w-md rounded-2xl border border-[#F2C349]/60 bg-[#1B110C]/95 p-4 text-center shadow-[0_24px_60px_rgba(4,2,1,0.82)] sm:p-5"
+            style={{
+              backgroundImage:
+                'radial-gradient(circle at 50% 0%, rgba(242,195,73,0.18) 0%, rgba(27,17,12,0.96) 58%)',
+            }}
+          >
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-[#FFE59C]/75 bg-gradient-to-b from-[#FFD866] to-[#C88010] text-[#3B1F03] shadow-[0_8px_22px_rgba(242,195,73,0.35)]">
+              <Trophy className="h-6 w-6" strokeWidth={2.4} />
             </div>
-            <h2 className="font-display mt-2 text-2xl font-bold text-[#9A3356]">
+            <h2 className="font-display mt-2 text-xl font-bold tracking-wide text-[#FFF3DC] sm:text-2xl">
               Oyun Bitti!
             </h2>
+
             {finalStandings[0] && (
-              <p className="font-display mt-0.5 text-sm font-bold text-[#7A4414]">
-                Kazanan: {finalStandings[0].name} ({finalStandings[0].score} puan)
-              </p>
+              <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-[#F2C349]/60 bg-[#352411]/90 px-3.5 py-2 shadow-inner">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Crown className="h-4 w-4 shrink-0 text-[#FFD966]" fill="#FFD966" />
+                  <span className="font-display truncate text-sm font-bold text-[#FFE5A2]">
+                    Şampiyon: {finalStandings[0].name}
+                  </span>
+                </div>
+                <span className="font-display shrink-0 rounded-lg bg-[#F2C349]/20 px-2 py-0.5 text-xs font-bold text-[#FFE5A2] tabular-nums">
+                  {finalStandings[0].score}p
+                </span>
+              </div>
             )}
 
-            <div className="mt-3 space-y-1.5">
+            <div className="mt-2.5 space-y-1.5">
               {finalStandings.map((p, idx) => (
                 <div
                   key={p.uid}
-                  className={`flex items-center justify-between rounded-2xl border-2 px-3.5 py-2 ${
+                  className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-1.5 ${
                     idx === 0
-                      ? 'border-[#E6B33E] bg-[#FFF3D1]'
-                      : 'border-[#E7CEA7] bg-[#FFFDF8]'
+                      ? 'border-[#F2C349]/45 bg-[#2E1F11]/85'
+                      : p.uid === currentUid
+                        ? 'border-[#E6C078]/35 bg-white/[0.08]'
+                        : 'border-white/[0.08] bg-white/[0.04]'
                   }`}
                 >
-                  <div className="flex items-center gap-2">
-                    <span className="font-display text-sm font-bold text-[#8E5B2D] tabular-nums">
-                      #{idx + 1}
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center">
+                      {idx === 0 ? (
+                        <Medal className="h-4 w-4 text-[#FFD866]" strokeWidth={2.2} />
+                      ) : idx === 1 ? (
+                        <Medal className="h-4 w-4 text-[#D6D0C6]" strokeWidth={2.2} />
+                      ) : idx === 2 ? (
+                        <Medal className="h-4 w-4 text-[#CC8B52]" strokeWidth={2.2} />
+                      ) : (
+                        <span className="font-display text-xs font-bold text-[#B89D7A] tabular-nums">
+                          {idx + 1}.
+                        </span>
+                      )}
                     </span>
-                    {idx === 0 && <Crown className="h-4 w-4 text-[#CC8610]" fill="#FFD966" />}
-                    <span className={`h-3 w-3 rounded-full ${COLOR_DOT_BG[p.color]}`} />
-                    <span className="font-display text-sm font-bold text-[#5A341C]">{p.name}</span>
+                    <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${COLOR_DOT_BG[p.color]}`} />
+                    <span className="font-display truncate text-xs font-bold text-[#FFF4E0] sm:text-[13px]">
+                      {p.name}
+                    </span>
                     {p.isBot && (
-                      <span className="rounded bg-[#6B3D1E] px-1 py-0.5 text-[9px] leading-none font-bold text-[#FFE49A]">
+                      <span className="shrink-0 rounded bg-[#6B3D1E]/95 px-1 py-0.5 text-[8px] leading-none font-bold text-[#FFE49A]">
                         BOT
                       </span>
                     )}
                   </div>
-                  <span className="font-display text-sm font-bold text-[#9A3356] tabular-nums">
+                  <span className="font-display shrink-0 text-xs font-bold text-[#FFE099] tabular-nums sm:text-[13px]">
                     {p.score} puan
                   </span>
                 </div>
@@ -1549,15 +1912,15 @@ export const GameScreen: React.FC<GameScreenProps> = ({
             </div>
 
             <div className="mt-4 flex flex-col items-center gap-2">
-              <div className="flex items-center justify-center gap-3">
+              <div className="flex w-full items-center justify-center gap-2">
                 <button
                   type="button"
                   disabled={!isHost}
                   onClick={handleReturnLobby}
-                  className={`font-display rounded-xl border-b-[4px] border-[#1D6710] bg-gradient-to-b from-[#59C93C] to-[#267F14] px-5 py-2 text-sm font-bold text-white shadow-md ${
+                  className={`font-display flex-1 rounded-xl border-b-2 border-[#1A590E] bg-gradient-to-b from-[#4FC037] to-[#288216] px-4 py-2 text-xs font-bold text-white shadow-md transition-all sm:text-sm ${
                     isHost
-                      ? 'cursor-pointer hover:brightness-105 active:translate-y-[1px]'
-                      : 'cursor-not-allowed opacity-55'
+                      ? 'cursor-pointer hover:brightness-110 active:translate-y-[1px] active:border-b-0'
+                      : 'cursor-not-allowed opacity-45'
                   }`}
                 >
                   Lobiye Dön
@@ -1565,13 +1928,13 @@ export const GameScreen: React.FC<GameScreenProps> = ({
                 <button
                   type="button"
                   onClick={handleExitMenu}
-                  className="font-display cursor-pointer rounded-xl border-b-[4px] border-[#9F1E22] bg-gradient-to-b from-[#FF6D68] to-[#C9292E] px-5 py-2 text-sm font-bold text-white shadow-md hover:brightness-105 active:translate-y-[1px]"
+                  className="font-display flex-1 cursor-pointer rounded-xl border-b-2 border-[#7E1B20] bg-gradient-to-b from-[#DE4F52] to-[#AC252B] px-4 py-2 text-xs font-bold text-white shadow-md transition-all hover:brightness-110 active:translate-y-[1px] active:border-b-0 sm:text-sm"
                 >
                   Ana Menü
                 </button>
               </div>
               {!isHost && (
-                <p className="text-[11px] font-bold text-[#7D502B]">
+                <p className="text-[10px] font-semibold text-[#C9AF8B]">
                   Lobiye dönmek için oda sahibi bekleniyor.
                 </p>
               )}

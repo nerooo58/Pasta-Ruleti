@@ -1,3 +1,5 @@
+import { musicPlayer } from './musicPlayer';
+
 class SoundEffectsEngine {
   private ctx: AudioContext | null = null;
   private enabled: boolean = true;
@@ -34,6 +36,7 @@ class SoundEffectsEngine {
 
   public setEnabled(next: boolean): void {
     this.enabled = next;
+    musicPlayer.setEnabled(next);
     try {
       localStorage.setItem('pasta_ruleti_sound', String(next));
     } catch {

@@ -1,6 +1,11 @@
 export const TOTAL_ROUNDS = 5;
-export const COUNTDOWN_SECONDS = 10;
-export const ROUND_DURATION_SECONDS = 90; // 01:30
+export const COUNTDOWN_SECONDS = 3;
+export const ROUND_DURATION_SECONDS = 90; // 01:30 (default for 4 players)
+export function getRoundDurationSeconds(playerCount: number): number {
+  if (playerCount <= 2) return 30; // 00:30 for 2 players
+  if (playerCount === 3) return 60; // 01:00 for 3 players
+  return 90; // 01:30 for 4+ players
+}
 export const SUMMARY_DURATION_SECONDS = 5;
 export const CAKE_MAX_BITES = 3;
 export const CLEAN_BITE_POINTS = 70;
@@ -98,11 +103,14 @@ export interface GameStateData {
   phase: GamePhase;
   round: number;
   totalRounds: number;
+  waitingForLoad?: boolean;
+  roundDurationSeconds?: number;
   countdownEndsAt: number;
   roundEndsAt: number;
   summaryEndsAt: number;
   scores: Record<string, number>;
   busyMap?: Record<string, string | null>;
+  eliminatedUids?: Record<string, boolean>;
   cakes?: Record<string, CakeItem>;
   roundStats?: Record<string, RoundStatEntry>;
   lastSummary?: RoundSummaryEntry[];
